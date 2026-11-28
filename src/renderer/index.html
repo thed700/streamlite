@@ -2,11 +2,27 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src http://127.0.0.1:*; img-src 'self' data:; style-src 'self'; script-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' http://127.0.0.1:*; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'">
   <title>StreamLite</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></symbol>
+    <symbol id="i-rew" viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/><text x="12.2" y="16.2" font-size="7.5" font-weight="700" text-anchor="middle" font-family="Segoe UI, Roboto, sans-serif">10</text></symbol>
+    <symbol id="i-fwd" viewBox="0 0 24 24"><path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z"/><text x="11.8" y="16.2" font-size="7.5" font-weight="700" text-anchor="middle" font-family="Segoe UI, Roboto, sans-serif">10</text></symbol>
+    <symbol id="i-vol" viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9H3z"/><path d="M16 9l5 6m0-6l-5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-fs" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-fsx" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-stats" viewBox="0 0 24 24"><path d="M5 20V10m7 10V4m7 16v-7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 18h2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  </svg>
+
   <div id="browse" class="view">
     <header class="bar">
       <div class="brand">StreamLite</div>
@@ -24,7 +40,14 @@
           <option value="amf">AMD AMF</option>
         </select>
       </label>
+      <button id="phoneBtn" class="ghost hidden" type="button"><svg class="i"><use href="#i-phone"/></svg>Phone access</button>
+      <button id="changeServer" class="ghost hidden" type="button">Change server</button>
     </header>
+
+    <form id="linkForm" class="linkbar" autocomplete="off">
+      <input id="linkInput" type="text" spellcheck="false" placeholder="Have a link? Paste a magnet link, a .torrent URL or an info-hash here" aria-label="Stream link">
+      <button class="primary" type="submit">Play link</button>
+    </form>
 
     <section class="filters">
       <div id="qualityChips" class="chips" role="group" aria-label="Quality"></div>
@@ -45,38 +68,44 @@
       </label>
     </section>
 
-    <p id="notice" class="notice">Search for a title to see its releases. Only stream content you have the right to watch.</p>
+    <p id="notice" class="notice">Search for a title, or paste a link above. Only stream content you have the right to watch.</p>
     <ul id="results" class="results"></ul>
   </div>
 
   <div id="player" class="view hidden">
     <div id="stage" class="stage">
       <video id="video" playsinline></video>
+      <div id="bigPlay" class="bigplay hidden"><svg class="i"><use href="#i-play"/></svg></div>
 
       <div id="overlay" class="overlay">
         <div id="spinner" class="spinner"></div>
         <p id="overlayText">Connecting to peers…</p>
+        <p id="overlayDetail" class="detail"></p>
       </div>
 
-      <div id="statsBox" class="stats"></div>
+      <div id="statsBox" class="stats hidden"></div>
 
       <div id="topbar" class="topbar">
-        <button id="back" class="ghost">Back to results</button>
+        <button id="back" class="pill" type="button"><svg class="i"><use href="#i-back"/></svg>Back</button>
         <span id="nowTitle" class="now"></span>
+        <span id="modeBadge" class="badge hidden"></span>
       </div>
 
       <div id="controls" class="controls">
-        <div class="timeline">
+        <div id="timeline" class="timeline">
           <div class="rail"></div>
           <div id="bufBar" class="buf"></div>
           <div id="playedBar" class="played"></div>
+          <div id="tip" class="tip hidden">0:00</div>
           <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
         </div>
         <div class="row">
-          <button id="play" class="ghost">Play</button>
-          <span id="time" class="time">0:00 / 0:00</span>
+          <button id="play" class="icon" type="button" title="Play / pause (Space)" aria-label="Play"><svg class="i"><use href="#i-play"/></svg></button>
+          <button id="rew" class="icon" type="button" title="Back 10 s (←)" aria-label="Back 10 seconds"><svg class="i"><use href="#i-rew"/></svg></button>
+          <button id="fwd" class="icon" type="button" title="Forward 10 s (→)" aria-label="Forward 10 seconds"><svg class="i"><use href="#i-fwd"/></svg></button>
+          <span id="time" class="time">0:00 / --:--</span>
           <span class="spacer"></span>
-          <button id="mute" class="ghost">Mute</button>
+          <button id="mute" class="icon" type="button" title="Mute (M)" aria-label="Mute"><svg class="i"><use href="#i-vol"/></svg></button>
           <input id="vol" type="range" min="0" max="1" step="0.02" value="1" aria-label="Volume">
           <select id="speed" aria-label="Playback speed">
             <option value="0.5">0.5x</option>
@@ -86,13 +115,30 @@
             <option value="1.5">1.5x</option>
             <option value="2">2x</option>
           </select>
-          <button id="statsToggle" class="ghost">Stats</button>
-          <button id="fs" class="ghost">Fullscreen</button>
+          <button id="dl" class="icon" type="button" title="Download this video" aria-label="Download"><svg class="i"><use href="#i-dl"/></svg></button>
+          <button id="statsToggle" class="icon" type="button" title="Stats" aria-label="Stats"><svg class="i"><use href="#i-stats"/></svg></button>
+          <button id="fs" class="icon" type="button" title="Fullscreen (F)" aria-label="Fullscreen"><svg class="i"><use href="#i-fs"/></svg></button>
         </div>
       </div>
     </div>
   </div>
 
+  <dialog id="phoneDlg" class="dlg">
+    <h2>Phone access</h2>
+    <p class="muted">Watch on your phone or tablet using this PC's connection. The PC does the torrent work and conversion; the phone only plays the video.</p>
+    <label class="switch"><input id="remoteOn" type="checkbox"> Allow devices on my network</label>
+    <div id="remoteBody" class="hidden">
+      <p class="muted">Open this link on the phone (same Wi-Fi), or paste it into the StreamLite Android app:</p>
+      <div id="remoteLinks"></div>
+    </div>
+    <p id="remoteErr" class="err hidden"></p>
+    <p class="muted small">Anyone with the link can use your StreamLite while this is on. Keep it private and turn it off when you don't need it. The connection is plain HTTP, so use it on a trusted network only.</p>
+    <div class="dlgbtns"><button id="phoneClose" class="primary" type="button">Done</button></div>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="web-api.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

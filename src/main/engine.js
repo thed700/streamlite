@@ -135,6 +135,7 @@ class Engine {
         duration: info ? info.duration : 0,
         directUrl: direct ? fileUrl : null,
         streamUrl: `http://127.0.0.1:${this.port}/stream/${id}`,
+        downloadUrl: `http://127.0.0.1:${this.port}/download/${id}`,
         modeLabel: direct ? 'Direct play, no re-encoding' : planLabel(plan, hw)
       };
     } catch (err) {
@@ -213,15 +214,15 @@ class Engine {
 
   _emitStats() {
     const a = this.active;
-    if (!a) return;
-    const t = a.torrent;
+    const t = a ? a.torrent : this.torrent; // before the torrent is ready there is no active file yet
+    if (!t) return;
     this.onStats({
       downSpeed: t.downloadSpeed,
       upSpeed: t.uploadSpeed,
       peers: t.numPeers,
       // Only one file is selected, so report that file, not the whole torrent.
-      progress: a.file.progress,
-      downloaded: a.file.downloaded
+      progress: a ? a.file.progress : 0,
+      downloaded: a ? a.file.downloaded : t.downloaded
     });
   }
 
@@ -231,13 +232,20 @@ class Engine {
       res.writeHead(403);
       return res.end();
     }
+    return this.route(req, res);
+  }
+
+  // Serves /file/:id (range), /download/:id (attachment) and /stream/:id (ffmpeg).
+  // Called by the loopback server above and by the authenticated remote server.
+  route(req, res) {
     const url = new URL(req.url, 'http://127.0.0.1');
-    const m = /^\/(file|stream)\/(\d+)$/.exec(url.pathname);
+    const m = /^\/(file|stream|download)\/(\d+)$/.exec(url.pathname);
     if (!m || !this.active || String(this.active.id) !== m[2]) {
       res.writeHead(404);
       return res.end();
     }
-    if (m[1] === 'file') return this._serveFile(req, res);
+    if (m[1] === 'file') return this._serveFile(req, res, false);
+    if (m[1] === 'download') return this._serveFile(req, res, true);
 
     const start = Math.max(0, parseFloat(url.searchParams.get('start')) || 0);
     return serveTranscode(res, {
@@ -249,7 +257,7 @@ class Engine {
   }
 
   // HTTP Range server over the torrent: 206 Partial Content, byte-accurate seeking.
-  _serveFile(req, res) {
+  _serveFile(req, res, download) {
     const { file, ext } = this.active;
     const total = file.length;
     const headers = {
@@ -257,6 +265,12 @@ class Engine {
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-store'
     };
+    if (download) {
+      const safe = file.name.replace(/[\\/:*?"<>|\r\n]/g, '_');
+      headers['Content-Type'] = 'application/octet-stream';
+      headers['Content-Disposition'] =
+        `attachment; filename="${safe.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(safe)}`;
+    }
 
     let start = 0;
     let end = total - 1;

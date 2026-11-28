@@ -1,8 +1,8 @@
 {
   "name": "streamlite",
   "productName": "StreamLite",
-  "version": "1.0.0",
-  "description": "Lightweight torrent streaming desktop player",
+  "version": "1.1.0",
+  "description": "Lightweight torrent streaming desktop player with Android remote",
   "main": "src/main/main.js",
   "author": "StreamLite",
   "license": "MIT",

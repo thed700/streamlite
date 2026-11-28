@@ -1,0 +1,198 @@
+'use strict';
+// Optional "phone access": serves the player UI and the API over the local network,
+// protected by a secret token, so a phone (browser or the Android app) can use this PC's engine.
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8'
+};
+const COOKIE = 'sl_token';
+
+class Remote {
+  constructor({ engine, providers, rendererDir, configPath }) {
+    this.engine = engine;
+    this.providers = providers;
+    this.rendererDir = rendererDir;
+    this.configPath = configPath;
+    this.server = null;
+    this.clients = new Set(); // server-sent-event connections
+    this.cfg = { enabled: false, port: 8765, token: '' };
+    try {
+      Object.assign(this.cfg, JSON.parse(fs.readFileSync(configPath, 'utf8')));
+    } catch { /* first run */ }
+    if (!/^[0-9a-f]{32}$/.test(this.cfg.token)) {
+      this.cfg.token = crypto.randomBytes(16).toString('hex');
+      this._save();
+    }
+  }
+
+  _save() {
+    try {
+      fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
+      fs.writeFileSync(this.configPath, JSON.stringify(this.cfg));
+    } catch { /* non-fatal */ }
+  }
+
+  info() {
+    const ips = [];
+    for (const list of Object.values(os.networkInterfaces())) {
+      for (const n of list || []) if (n.family === 'IPv4' && !n.internal) ips.push(n.address);
+    }
+    return {
+      enabled: !!this.server,
+      port: this.cfg.port,
+      links: ips.map((ip) => `http://${ip}:${this.cfg.port}/?t=${this.cfg.token}`)
+    };
+  }
+
+  async setEnabled(on) {
+    if (on && !this.server) await this._listen();
+    if (!on && this.server) await this._close();
+    this.cfg.enabled = !!this.server;
+    this._save();
+    return this.info();
+  }
+
+  _listen() {
+    return new Promise((resolve, reject) => {
+      const srv = http.createServer((req, res) => this._handle(req, res));
+      srv.once('error', (err) => {
+        reject(new Error(err.code === 'EADDRINUSE' ? `Port ${this.cfg.port} is already in use.` : err.message));
+      });
+      srv.listen(this.cfg.port, '0.0.0.0', () => {
+        this.server = srv;
+        resolve();
+      });
+    });
+  }
+
+  _close() {
+    const srv = this.server;
+    this.server = null;
+    for (const c of this.clients) c.end();
+    this.clients.clear();
+    return new Promise((resolve) => {
+      srv.close(() => resolve());
+      if (srv.closeAllConnections) srv.closeAllConnections();
+    });
+  }
+
+  stop() {
+    return this.server ? this._close() : Promise.resolve();
+  }
+
+  broadcast(event, data) {
+    if (!this.clients.size) return;
+    const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const c of this.clients) c.write(msg);
+  }
+
+  _authed(req) {
+    const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([0-9a-f]+)`).exec(req.headers.cookie || '');
+    const given = Buffer.from(m ? m[1] : '');
+    const want = Buffer.from(this.cfg.token);
+    return given.length === want.length && crypto.timingSafeEqual(given, want);
+  }
+
+  _readJson(req) {
+    return new Promise((resolve, reject) => {
+      if (!/json/i.test(req.headers['content-type'] || '')) return reject(new Error('Bad request'));
+      let body = '';
+      req.on('data', (d) => {
+        body += d;
+        if (body.length > 65536) { req.destroy(); reject(new Error('Too large')); }
+      });
+      req.on('end', () => { try { resolve(JSON.parse(body || '{}')); } catch { reject(new Error('Bad JSON')); } });
+      req.on('error', reject);
+    });
+  }
+
+  // The engine hands out loopback URLs; remote clients need paths on this server instead.
+  _rewrite(data) {
+    const p = (u) => { if (!u) return u; const x = new URL(u); return x.pathname + x.search; };
+    return { ...data, directUrl: p(data.directUrl), streamUrl: p(data.streamUrl), downloadUrl: p(data.downloadUrl) };
+  }
+
+  async _handle(req, res) {
+    const url = new URL(req.url, 'http://x');
+
+    // First visit with ?t=TOKEN: remember it in a cookie and strip it from the address bar.
+    const t = url.searchParams.get('t');
+    if (t !== null) {
+      const ok = t.length === this.cfg.token.length && crypto.timingSafeEqual(Buffer.from(t), Buffer.from(this.cfg.token));
+      if (ok) {
+        url.searchParams.delete('t');
+        res.writeHead(302, {
+          'Set-Cookie': `${COOKIE}=${this.cfg.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000`,
+          Location: url.pathname + (url.search || '')
+        });
+        return res.end();
+      }
+    }
+    if (!this._authed(req)) {
+      res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('StreamLite: open the link shown in the desktop app (Phone access).');
+    }
+
+    try {
+      if (/^\/(file|stream|download)\/\d+$/.test(url.pathname)) return this.engine.route(req, res);
+
+      if (url.pathname === '/api/events') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+        res.write(': ok\n\n');
+        this.clients.add(res);
+        req.on('close', () => this.clients.delete(res));
+        return;
+      }
+
+      if (url.pathname.startsWith('/api/')) return await this._api(req, res, url.pathname);
+
+      // Static player files (fixed allow-list, no path traversal).
+      const name = url.pathname === '/' ? 'index.html' : path.basename(url.pathname);
+      const file = path.join(this.rendererDir, name);
+      if (!MIME[path.extname(name)] || !fs.existsSync(file)) {
+        res.writeHead(404);
+        return res.end();
+      }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(name)], 'Cache-Control': 'no-cache' });
+      fs.createReadStream(file).pipe(res);
+    } catch (err) {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    }
+  }
+
+  async _api(req, res, pathname) {
+    const reply = (obj, code = 200) => {
+      res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(obj));
+    };
+    try {
+      if (pathname === '/api/providers' && req.method === 'GET') return reply({ ok: true, data: this.providers.list() });
+      if (req.method !== 'POST') return reply({ ok: false, error: 'Not found' }, 404);
+      const body = await this._readJson(req);
+      if (pathname === '/api/search') {
+        return reply({ ok: true, data: await this.providers.search(String(body.provider || ''), String(body.query || '')) });
+      }
+      if (pathname === '/api/start') {
+        const data = await this.engine.start({ source: body.source, hw: body.hw || 'auto' });
+        return reply({ ok: true, data: this._rewrite(data) });
+      }
+      if (pathname === '/api/stop') {
+        await this.engine.stop();
+        return reply({ ok: true, data: null });
+      }
+      return reply({ ok: false, error: 'Not found' }, 404);
+    } catch (err) {
+      return reply({ ok: false, error: (err && err.message) || String(err) });
+    }
+  }
+}
+
+module.exports = { Remote };
