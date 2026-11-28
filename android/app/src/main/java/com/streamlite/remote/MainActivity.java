@@ -41,6 +41,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.libtorrent4j.Priority;
 import org.libtorrent4j.SessionManager;
+import org.libtorrent4j.TorrentFlags;
 import org.libtorrent4j.TorrentHandle;
 import org.libtorrent4j.TorrentInfo;
 
@@ -59,7 +60,6 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
     private SessionManager ltSession;
     private TorrentHandle activeHandle;
     private File activeVideoFile;
-    private List<File> activeSubFiles = new ArrayList<>();
+    private final List<File> activeSubFiles = new ArrayList<>();
     private File cacheDir;
     private ServerSocket httpServer;
     private int httpPort = 0;
@@ -663,17 +663,11 @@ public class MainActivity extends Activity {
         }
 
         TorrentInfo ti = TorrentInfo.bdecode(torrentBytes);
-        ltSession.download(ti, cacheDir);
-        TorrentHandle th = ltSession.find(ti.infoHash());
-        if (th == null) throw new Exception("Failed to initialize torrent handle.");
-        activeHandle = th;
-
         int numFiles = ti.numFiles();
         int bestIdx = -1;
         long bestSize = -1;
         List<Integer> subIndices = new ArrayList<>();
-        Priority[] prios = new Priority[numFiles];
-        Arrays.fill(prios, Priority.IGNORE);
+        Priority[] prios = Priority.array(Priority.IGNORE, numFiles);
 
         for (int i = 0; i < numFiles; i++) {
             String name = ti.files().fileName(i).toLowerCase(Locale.US);
@@ -686,11 +680,15 @@ public class MainActivity extends Activity {
         }
         if (bestIdx < 0) throw new Exception("No playable video file found in this torrent.");
 
-        prios[bestIdx] = Priority.SEVEN;
+        prios[bestIdx] = Priority.TOP_PRIORITY;
         for (int sIdx : subIndices) prios[sIdx] = Priority.TOP_PRIORITY;
-        th.prioritizeFiles(prios);
-        th.setSequentialDownload(true);
-        th.resume();
+
+        ltSession.download(ti, cacheDir, null, prios, null, TorrentFlags.SEQUENTIAL_DOWNLOAD);
+        TorrentHandle th = ltSession.find(ti.infoHash());
+        if (th != null) {
+            activeHandle = th;
+            th.resume();
+        }
 
         activeVideoFile = new File(cacheDir, ti.files().filePath(bestIdx));
         activeSubFiles.clear();
