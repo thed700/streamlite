@@ -1,7 +1,7 @@
 {
   "name": "streamlite",
   "productName": "StreamLite",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Lightweight Netflix-style torrent streaming desktop & Android player with captions",
   "main": "src/main/main.js",
   "author": "StreamLite",

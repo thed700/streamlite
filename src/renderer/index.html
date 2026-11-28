@@ -105,6 +105,38 @@
         </section>
       </main>
     </div>
+
+    <!-- Full-Bleed Stremio-Style Detail Page -->
+    <div id="detailPage" class="detail-page hidden">
+      <div id="detailBg" class="detail-bg"></div>
+      <div class="detail-scrim"></div>
+      <div class="detail-topbar">
+        <button id="detailClose" class="pill" type="button"><svg class="i"><use href="#i-back"/></svg>Back</button>
+      </div>
+      <div class="detail-grid">
+        <div class="detail-left">
+          <img id="detailLogo" class="detail-logo hidden" alt="">
+          <h1 id="detailTitle" class="detail-title"></h1>
+          <div id="detailMeta" class="detail-meta"></div>
+          <p id="detailDesc" class="detail-desc"></p>
+          <div id="detailFacts" class="detail-facts"></div>
+          <div id="episodeBar" class="episode-bar hidden">
+            <label>Season <input id="epSeason" type="number" min="1" value="1"></label>
+            <label>Episode <input id="epNum" type="number" min="1" value="1"></label>
+            <button id="epFetch" class="primary sm" type="button">Find Episode</button>
+          </div>
+        </div>
+        <div class="detail-right">
+          <div class="streams-header">
+            <select id="detailSourceFilter" aria-label="Filter streams by source">
+              <option value="all">All Sources</option>
+            </select>
+            <span id="detailStatus" class="muted small"></span>
+          </div>
+          <ul id="detailStreams" class="detail-streams"></ul>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Player View -->
@@ -200,26 +232,6 @@
       </div>
     </div>
   </div>
-
-  <!-- Movie / Series Detail & Streams Dialog -->
-  <dialog id="detailDlg" class="dlg detail-dlg">
-    <div class="detail-head">
-      <img id="detailPoster" class="detail-poster" alt="">
-      <div class="detail-info">
-        <h2 id="detailTitle"></h2>
-        <p id="detailMeta" class="muted small"></p>
-        <p id="detailDesc" class="detail-desc"></p>
-        <div id="episodeBar" class="episode-bar hidden">
-          <label>Season <input id="epSeason" type="number" min="1" value="1"></label>
-          <label>Episode <input id="epNum" type="number" min="1" value="1"></label>
-          <button id="epFetch" class="primary sm" type="button">Find Episode</button>
-        </div>
-      </div>
-      <button id="detailClose" class="ghost sm" type="button">✕</button>
-    </div>
-    <p id="detailStatus" class="muted small"></p>
-    <ul id="detailStreams" class="detail-streams"></ul>
-  </dialog>
 
   <!-- Settings Dialog -->
   <dialog id="settingsDlg" class="dlg">

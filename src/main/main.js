@@ -25,7 +25,7 @@ const wrap = (fn) => async (_event, ...args) => {
   }
 };
 
-async function launchExternalPlayer(streamUrl) {
+function launchExternalPlayer(streamUrl) {
   if (typeof streamUrl !== 'string' || !streamUrl.startsWith(`http://127.0.0.1:${engine.port}/`)) {
     throw new Error('Invalid local stream URL.');
   }
@@ -41,20 +41,12 @@ async function launchExternalPlayer(streamUrl) {
   for (const bin of candidates) {
     if (bin.includes('\\') && !fs.existsSync(bin)) continue;
     try {
-      await new Promise((resolve, reject) => {
-        const child = spawn(bin, [streamUrl], { detached: true, stdio: 'ignore', windowsHide: false });
-        child.once('error', reject);
-        child.once('spawn', () => {
-          child.unref();
-          resolve();
-        });
-      });
+      const child = spawn(bin, [streamUrl], { detached: true, stdio: 'ignore', windowsHide: false });
+      child.unref();
       return { launched: path.basename(bin) };
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
+    } catch { /* try next */ }
   }
-  await shell.openExternal(streamUrl);
+  shell.openExternal(streamUrl);
   return { launched: 'system' };
 }
 

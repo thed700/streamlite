@@ -25,6 +25,7 @@ const fmtTime = (s) => {
 let currentTab = 'home';
 function switchTab(tab) {
   currentTab = tab;
+  $('#detailPage').classList.add('hidden');
   document.querySelectorAll('.nav-btn[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   const isSearch = tab === 'search';
   $('#tabDiscover').classList.toggle('hidden', isSearch);
@@ -71,6 +72,11 @@ async function loadCatalog(def) {
       rating: m.imdbRating || '',
       poster: m.poster || '',
       background: m.background || m.poster || '',
+      logo: m.logo || '',
+      runtime: m.runtime || '',
+      genres: m.genres || [],
+      cast: m.cast || [],
+      director: m.director || [],
       description: m.description || ''
     }));
     catalogData[def.id] = items;
@@ -125,24 +131,117 @@ function renderCatalogView() {
   });
 }
 
-// Defer catalog fetch slightly so initial paint is instantaneous on slow PCs
 setTimeout(async () => {
   await Promise.allSettled(CATALOG_DEFS.map(loadCatalog));
   if (currentTab !== 'search') renderCatalogView();
 }, 40);
 
-/* ---------- Detail / Stream Picker Dialog ---------- */
+/* ---------- Full-Bleed Stremio-Style Detail Page ---------- */
 let detailItem = null;
+let detailStreamsRaw = [];
+
+function renderDetailMeta(it) {
+  $('#detailBg').style.backgroundImage = `url("${it.background || it.poster || ''}")`;
+  const logoEl = $('#detailLogo');
+  if (it.logo) {
+    logoEl.src = it.logo;
+    logoEl.classList.remove('hidden');
+    $('#detailTitle').classList.add('hidden');
+  } else {
+    logoEl.classList.add('hidden');
+    $('#detailTitle').textContent = it.name;
+    $('#detailTitle').classList.remove('hidden');
+  }
+
+  const metaBox = $('#detailMeta');
+  metaBox.replaceChildren();
+  if (it.year) metaBox.append(el('span', null, it.year));
+  if (it.runtime) metaBox.append(el('span', null, it.runtime));
+  if (it.rating) {
+    const r = el('span', null, it.rating + ' ');
+    r.append(el('span', 'imdb-badge', 'IMDb'));
+    metaBox.append(r);
+  }
+  $('#detailDesc').textContent = it.description || '';
+
+  const facts = $('#detailFacts');
+  facts.replaceChildren();
+  const addFact = (label, arr) => {
+    if (!Array.isArray(arr) || !arr.length) return;
+    const row = el('div', 'fact-row');
+    row.append(el('span', 'fact-lbl', label));
+    arr.slice(0, 4).forEach((v) => row.append(el('span', 'fact-chip', v)));
+    facts.append(row);
+  };
+  addFact('Genres', it.genres);
+  addFact('Cast', it.cast);
+  addFact('Directors', it.director);
+}
+
 async function openDetail(item, autoPlayBest) {
-  detailItem = item;
-  $('#detailTitle').textContent = item.name;
-  $('#detailMeta').textContent = [item.type === 'series' ? 'Series' : 'Movie', item.year, item.rating ? '★ ' + item.rating : ''].filter(Boolean).join('  •  ');
-  $('#detailDesc').textContent = item.description || '';
-  $('#detailPoster').src = item.poster || '';
+  detailItem = { ...item };
+  detailStreamsRaw = [];
+  renderDetailMeta(detailItem);
   $('#episodeBar').classList.toggle('hidden', item.type !== 'series');
   $('#detailStreams').replaceChildren();
-  $('#detailDlg').showModal();
+  $('#detailPage').classList.remove('hidden');
+
+  // Fetch richer metadata (logo, cast, directors, runtime, genres) in background
+  if (item.id && /^tt\d+/.test(item.id)) {
+    fetch(`https://v3-cinemeta.strem.io/meta/${item.type}/${item.id}.json`, { signal: AbortSignal.timeout(6000) })
+      .then((r) => r.ok ? r.json() : null)
+      .then((j) => {
+        if (!j || !j.meta || !detailItem || detailItem.id !== item.id) return;
+        const m = j.meta;
+        detailItem = {
+          ...detailItem,
+          background: m.background || detailItem.background,
+          logo: m.logo || detailItem.logo,
+          runtime: m.runtime || detailItem.runtime,
+          genres: m.genres || detailItem.genres,
+          cast: m.cast || detailItem.cast,
+          director: m.director || detailItem.director,
+          description: m.description || detailItem.description
+        };
+        renderDetailMeta(detailItem);
+      })
+      .catch(() => {});
+  }
+
   await fetchDetailStreams(autoPlayBest);
+}
+
+function renderDetailStreams() {
+  const filter = $('#detailSourceFilter').value || 'all';
+  const list = detailStreamsRaw.filter((x) => filter === 'all' || (x.providerLabel || '').toLowerCase() === filter);
+  const ul = $('#detailStreams');
+  ul.replaceChildren();
+  if (!list.length) {
+    $('#detailStatus').textContent = 'No streams found';
+    return;
+  }
+  $('#detailStatus').textContent = `${list.length} streams`;
+  list.slice(0, 40).forEach((it) => {
+    const btn = el('button', 'stream-card');
+    btn.type = 'button';
+    const info = el('div', 'stream-info');
+    const qLabel = [it.providerLabel || 'Stream', it.quality && it.quality !== 'Unknown' ? it.quality : '', it.hdr || ''].filter(Boolean).join(' • ');
+    info.append(el('div', 'stream-head', qLabel));
+    info.append(el('div', 'stream-sub', it.title));
+    const meta = el('div', 'stream-meta');
+    if (it.seeders != null) meta.append(el('span', null, `👤 ${it.seeders}`));
+    if (it.size) meta.append(el('span', null, `💾 ${fmtSize(it.size)}`));
+    if (it.codec) meta.append(el('span', null, it.codec));
+    info.append(meta);
+    const playIco = el('div', 'stream-play');
+    playIco.innerHTML = '<svg class="i" style="width:16px;height:16px"><use href="#i-play"/></svg>';
+    btn.append(info, playIco);
+    btn.addEventListener('click', () => {
+      $('#detailPage').classList.add('hidden');
+      play(it, detailItem.name);
+    });
+    ul.append(btn);
+  });
 }
 
 async function fetchDetailStreams(autoPlayBest) {
@@ -150,41 +249,41 @@ async function fetchDetailStreams(autoPlayBest) {
   const query = detailItem.type === 'series'
     ? `${detailItem.name} S${String(Number($('#epSeason').value) || 1).padStart(2, '0')}E${String(Number($('#epNum').value) || 1).padStart(2, '0')}`
     : detailItem.name;
-  $('#detailStatus').textContent = `Searching all sources for "${query}"…`;
-  const ul = $('#detailStreams');
-  ul.replaceChildren();
+  $('#detailStatus').textContent = `Searching…`;
+  $('#detailStreams').replaceChildren();
 
   const r = await api.search('all', query);
-  if (!r.ok) { $('#detailStatus').textContent = 'Search failed: ' + r.error; return; }
-  const list = r.data.filter((x) => x.seeders == null || x.seeders >= 1);
-  if (!list.length) { $('#detailStatus').textContent = 'No active streams found. Try adjusting season/episode or searching manually.'; return; }
-  if (autoPlayBest) {
-    $('#detailDlg').close();
-    play(list[0], detailItem.name);
+  if (!r.ok) { $('#detailStatus').textContent = 'Search failed'; return; }
+  detailStreamsRaw = r.data.filter((x) => x.seeders == null || x.seeders >= 1);
+  if (!detailStreamsRaw.length) {
+    $('#detailStatus').textContent = 'No active streams found';
     return;
   }
-  $('#detailStatus').textContent = `${list.length} streams available`;
-  list.slice(0, 35).forEach((it) => {
-    const li = el('li', 'row item');
-    const main = el('div');
-    const title = el('div', 'title', it.title);
-    title.title = it.title;
-    const tags = el('div', 'tags');
-    if (it.providerLabel) tags.append(el('span', 'tag src', it.providerLabel));
-    [it.quality, it.source, it.codec, it.hdr].filter((t) => t && t !== 'Unknown').forEach((t) => tags.append(el('span', 'tag' + (t === it.quality ? ' q' : ''), t)));
-    main.append(title, tags);
-    const seeds = el('div', 'seeds');
-    if (it.seeders == null) seeds.textContent = '—';
-    else { seeds.append(el('b', null, String(it.seeders)), document.createTextNode(' / ' + (it.leechers || 0))); }
-    const btn = el('button', 'primary sm', 'Play');
-    btn.addEventListener('click', () => { $('#detailDlg').close(); play(it, detailItem.name); });
-    li.append(main, el('div', 'size', fmtSize(it.size)), seeds, btn);
-    ul.append(li);
+
+  // Populate source filter dropdown
+  const sel = $('#detailSourceFilter');
+  const sources = [...new Set(detailStreamsRaw.map((x) => x.providerLabel).filter(Boolean))];
+  sel.replaceChildren();
+  const allOpt = el('option', null, `All (${detailStreamsRaw.length})`);
+  allOpt.value = 'all';
+  sel.append(allOpt);
+  sources.forEach((s) => {
+    const o = el('option', null, s);
+    o.value = s.toLowerCase();
+    sel.append(o);
   });
+
+  if (autoPlayBest) {
+    $('#detailPage').classList.add('hidden');
+    play(detailStreamsRaw[0], detailItem.name);
+    return;
+  }
+  renderDetailStreams();
 }
 
+$('#detailSourceFilter').addEventListener('change', renderDetailStreams);
 $('#epFetch').addEventListener('click', () => fetchDetailStreams(false));
-$('#detailClose').addEventListener('click', () => $('#detailDlg').close());
+$('#detailClose').addEventListener('click', () => $('#detailPage').classList.add('hidden'));
 
 /* ---------- Torrent Search & Filters ---------- */
 const QUALITIES = ['all', '2160p', '1080p', '720p', '480p'];
@@ -639,7 +738,6 @@ async function play(item, friendlyTitle) {
     $('#vlcBtn').classList.remove('hidden');
   }
 
-  // On Android standalone, native Media3 ExoPlayer plays MKV/HEVC/AC3 directly without transcoding!
   if (api.isAndroidStandalone && window.StreamLiteNative && window.StreamLiteNative.playNative && S.fileUrl) {
     setOverlay(null);
     window.StreamLiteNative.playNative(JSON.stringify({
@@ -858,8 +956,13 @@ async function leave() {
   await api.stop();
 }
 $('#back').addEventListener('click', leave);
+window.__slLeave = leave;
 
 document.addEventListener('keydown', (e) => {
+  if (!$('#detailPage').classList.contains('hidden') && e.key === 'Escape') {
+    $('#detailPage').classList.add('hidden');
+    return;
+  }
   if ($('#player').classList.contains('hidden')) return;
   const tag = e.target.tagName;
   if ((tag === 'INPUT' && e.target.type !== 'range') || tag === 'SELECT') return;
