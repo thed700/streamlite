@@ -1,0 +1,289 @@
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { pipeline } = require('stream');
+const { probe, serveTranscode } = require('./ffmpeg');
+
+const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mkv', '.webm', '.mov', '.avi', '.ts', '.wmv', '.flv', '.mpg', '.mpeg']);
+const MIME = {
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo'
+};
+const CACHE_DIR = path.join(os.tmpdir(), 'streamlite-cache');
+const HEAD_BYTES = 4 * 1024 * 1024; // start of file: container header, first frames
+const TAIL_BYTES = 3 * 1024 * 1024; // end of file: moov atom / cues index
+
+const rmCache = () =>
+  fs.promises.rm(CACHE_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Can the browser play this exactly as stored, without ffmpeg?
+function canPlayDirect(ext, info) {
+  if (!info) return ext === '.mp4' || ext === '.m4v' || ext === '.webm';
+  const { video, audio, tenBit } = info;
+  if (!video || tenBit) return false;
+  if (ext === '.mp4' || ext === '.m4v') {
+    return (video === 'h264' || video === 'av1') && (!audio || audio === 'aac' || audio === 'mp3');
+  }
+  if (ext === '.webm') {
+    return ['vp8', 'vp9', 'av1'].includes(video) && (!audio || audio === 'opus' || audio === 'vorbis');
+  }
+  return false;
+}
+
+// Plan for the ffmpeg endpoint: copy whatever is already browser-safe, convert the rest.
+function buildPlan(info) {
+  if (!info) return { video: 'x264', audio: 'aac' };
+  return {
+    video: info.video === 'h264' && !info.tenBit ? 'copy' : 'x264',
+    audio: !info.audio ? 'none' : info.audio === 'aac' ? 'copy' : 'aac'
+  };
+}
+
+function planLabel(plan, hw) {
+  const audio = plan.audio === 'aac' ? ' + audio converted to AAC' : '';
+  if (plan.video === 'copy') return `Remux, video copied${audio}`;
+  return `Transcode (${hw === 'cpu' ? 'CPU' : 'GPU if available'})${audio}`;
+}
+
+class Engine {
+  constructor({ onStats, onStatus }) {
+    this.onStats = onStats || (() => {});
+    this.onStatus = onStatus || (() => {});
+    this.session = 0;
+    this.active = null;
+    this.torrent = null;
+    this.client = null;
+    this.server = null;
+    this.port = 0;
+    this.timer = null;
+    this.probeCtl = null; // aborts a running probe when the session is cancelled
+    this._td = Promise.resolve(); // serializes teardowns so stop()/start() can't wipe each other's cache
+  }
+
+  async init() {
+    const { default: WebTorrent } = await import('webtorrent');
+    this.client = new WebTorrent({ utp: false, maxConns: 80 });
+    this.client.on('error', (err) => console.error('[webtorrent]', err.message));
+
+    await rmCache();
+    await fs.promises.mkdir(CACHE_DIR, { recursive: true });
+
+    await new Promise((resolve, reject) => {
+      this.server = http.createServer((req, res) => this._handle(req, res));
+      this.server.once('error', reject);
+      this.server.listen(0, '127.0.0.1', () => {
+        this.port = this.server.address().port;
+        resolve();
+      });
+    });
+
+    this.timer = setInterval(() => this._emitStats(), 1000);
+  }
+
+  _status(text) {
+    try { this.onStatus(text); } catch { /* window gone */ }
+  }
+
+  async start({ source, hw = 'auto' }) {
+    if (typeof source !== 'string' || !/^(magnet:|https?:\/\/)/i.test(source)) {
+      throw new Error('Unsupported torrent source.');
+    }
+    const id = ++this.session;
+    await this._teardown();
+    if (id !== this.session) throw new Error('Cancelled');
+
+    try {
+      this._status('Finding peers…');
+      const torrent = await this._addTorrent(source);
+      if (id !== this.session) throw new Error('Cancelled');
+
+      const videos = torrent.files.filter((f) => VIDEO_EXT.has(path.extname(f.name).toLowerCase()));
+      if (!videos.length) throw new Error('This release has no playable video file.');
+      const file = videos.reduce((a, b) => (b.length > a.length ? b : a));
+      const ext = path.extname(file.name).toLowerCase();
+
+      // Download only this file, and pull its first and last pieces first so
+      // players can read the container header / moov atom immediately.
+      torrent.files.forEach((f) => (f === file ? f.select() : f.deselect()));
+      const pl = torrent.pieceLength;
+      const first = Math.floor(file.offset / pl);
+      const last = Math.floor((file.offset + file.length - 1) / pl);
+      torrent.critical(first, Math.min(last, first + Math.ceil(HEAD_BYTES / pl) - 1));
+      torrent.critical(Math.max(first, last - Math.ceil(TAIL_BYTES / pl) + 1), last);
+
+      this.active = { id, torrent, file, ext, hw, plan: null };
+      const fileUrl = `http://127.0.0.1:${this.port}/file/${id}`;
+
+      this._status('Reading the start of the video…');
+      const ctl = new AbortController();
+      this.probeCtl = ctl;
+      const info = await probe(fileUrl, 60000, ctl.signal);
+      if (this.probeCtl === ctl) this.probeCtl = null;
+      if (id !== this.session) throw new Error('Cancelled');
+
+      if (info && !info.video) throw new Error('This file has no video track.');
+      const direct = canPlayDirect(ext, info);
+      const plan = buildPlan(info);
+      Object.assign(this.active, { plan, fileUrl });
+
+      return {
+        name: file.name,
+        size: file.length,
+        duration: info ? info.duration : 0,
+        directUrl: direct ? fileUrl : null,
+        streamUrl: `http://127.0.0.1:${this.port}/stream/${id}`,
+        modeLabel: direct ? 'Direct play, no re-encoding' : planLabel(plan, hw)
+      };
+    } catch (err) {
+      if (id === this.session) await this._teardown();
+      throw err;
+    }
+  }
+
+  _addTorrent(source) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      };
+      // deselect: true => start with nothing selected; start() then selects only the video file.
+      // Without it webtorrent queues the whole torrent and file.deselect() cannot undo that.
+      const t = this.client.add(source, { path: CACHE_DIR, deselect: true });
+      this.torrent = t;
+      timer = setTimeout(
+        () => fail(new Error('No peers responded. This release may be dead; try one with more seeders.')),
+        60000
+      );
+      t.once('ready', () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(t);
+      });
+      t.once('error', fail);
+      t.once('close', () => fail(new Error('Cancelled')));
+    });
+  }
+
+  async stop() {
+    this.session += 1;
+    await this._teardown();
+  }
+
+  _teardown() {
+    this.active = null;
+    if (this.probeCtl) { this.probeCtl.abort(); this.probeCtl = null; }
+    const t = this.torrent;
+    this.torrent = null;
+    const run = async () => {
+      if (t) {
+        await Promise.race([
+          new Promise((resolve) => {
+            try { t.destroy({ destroyStore: true }, () => resolve()); } catch { resolve(); }
+          }),
+          sleep(3000)
+        ]);
+      }
+      // A newer torrent may have started while we waited; never delete its files.
+      if (this.torrent) return;
+      await rmCache();
+      await fs.promises.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
+    };
+    this._td = this._td.then(run, run);
+    return this._td;
+  }
+
+  async destroy() {
+    clearInterval(this.timer);
+    this.session += 1;
+    await this._teardown();
+    if (this.server) this.server.close();
+    if (this.client) {
+      await Promise.race([new Promise((resolve) => this.client.destroy(() => resolve())), sleep(3000)]);
+    }
+    await rmCache();
+  }
+
+  _emitStats() {
+    const a = this.active;
+    if (!a) return;
+    const t = a.torrent;
+    this.onStats({
+      downSpeed: t.downloadSpeed,
+      upSpeed: t.uploadSpeed,
+      peers: t.numPeers,
+      // Only one file is selected, so report that file, not the whole torrent.
+      progress: a.file.progress,
+      downloaded: a.file.downloaded
+    });
+  }
+
+  _handle(req, res) {
+    // Only our own player may talk to this server (blocks DNS-rebinding from web pages).
+    if (req.headers.host !== `127.0.0.1:${this.port}`) {
+      res.writeHead(403);
+      return res.end();
+    }
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const m = /^\/(file|stream)\/(\d+)$/.exec(url.pathname);
+    if (!m || !this.active || String(this.active.id) !== m[2]) {
+      res.writeHead(404);
+      return res.end();
+    }
+    if (m[1] === 'file') return this._serveFile(req, res);
+
+    const start = Math.max(0, parseFloat(url.searchParams.get('start')) || 0);
+    return serveTranscode(res, {
+      input: this.active.fileUrl,
+      start,
+      plan: this.active.plan,
+      hw: this.active.hw
+    });
+  }
+
+  // HTTP Range server over the torrent: 206 Partial Content, byte-accurate seeking.
+  _serveFile(req, res) {
+    const { file, ext } = this.active;
+    const total = file.length;
+    const headers = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store'
+    };
+
+    let start = 0;
+    let end = total - 1;
+    let status = 200;
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (range && (range[1] !== '' || range[2] !== '')) {
+      if (range[1] === '') {
+        start = Math.max(0, total - parseInt(range[2], 10));
+      } else {
+        start = parseInt(range[1], 10);
+        if (range[2] !== '') end = Math.min(parseInt(range[2], 10), total - 1);
+      }
+      if (start > end || start >= total) {
+        res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+        return res.end();
+      }
+      status = 206;
+      headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
+    }
+    headers['Content-Length'] = end - start + 1;
+    res.writeHead(status, headers);
+    if (req.method === 'HEAD') return res.end();
+
+    const stream = file.createReadStream({ start, end });
+    pipeline(stream, res, () => {});
+    res.on('close', () => stream.destroy());
+  }
+}
+
+module.exports = { Engine, canPlayDirect, buildPlan };
