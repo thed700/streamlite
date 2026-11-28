@@ -2,7 +2,6 @@
 const { spawn } = require('child_process');
 
 let FFMPEG = require('ffmpeg-static') || 'ffmpeg';
-// Packaged builds keep the binary outside the asar archive.
 FFMPEG = FFMPEG.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 
 const TEXT_SUB_CODECS = new Set(['subrip', 'srt', 'ass', 'ssa', 'mov_text', 'webvtt', 'text']);
@@ -11,6 +10,7 @@ function parseProbe(text) {
   let video = null;
   let audio = null;
   let tenBit = false;
+  let resolution = '';
   const audioTracks = [];
   const subtitleTracks = [];
 
@@ -19,6 +19,16 @@ function parseProbe(text) {
     if (!video && !/attached pic/i.test(line) && (m = /Stream #0:(\d+)(?:\(([^)]+)\))?.*?: Video: (\w+)(.*)$/.exec(line))) {
       video = m[3].toLowerCase();
       tenBit = /p10|10le|10be/.test(m[4]);
+      const dim = /\b(\d{3,4})x(\d{3,4})\b/.exec(m[4]);
+      if (dim) {
+        const w = Number(dim[1]);
+        const h = Number(dim[2]);
+        if (w >= 3800 || h >= 2100) resolution = '4K (2160p)';
+        else if (w >= 1900 || h >= 1060) resolution = '1080p';
+        else if (w >= 1260 || h >= 700) resolution = '720p';
+        else if (h >= 460) resolution = '480p';
+        else resolution = `${w}x${h}`;
+      }
     } else if ((m = /Stream #0:(\d+)(?:\(([^)]+)\))?.*?: Audio: (\w+)(.*)$/.exec(line))) {
       const codec = m[3].toLowerCase();
       if (!audio) audio = codec;
@@ -47,10 +57,9 @@ function parseProbe(text) {
   const duration = d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + parseFloat(d[3]) : 0;
 
   if (!video && !audio) return null;
-  return { video, audio, tenBit, duration, audioTracks, subtitleTracks };
+  return { video, audio, tenBit, resolution, duration, audioTracks, subtitleTracks };
 }
 
-// Reads container/codec info by letting ffmpeg open the stream (no ffprobe binary needed).
 function probe(url, timeoutMs = 45000, signal = null) {
   return new Promise((resolve) => {
     if (signal && signal.aborted) return resolve(null);
@@ -124,8 +133,6 @@ function buildArgs({ input, start, plan, encoder, audioIndex = 0 }) {
   return args;
 }
 
-// Streams a fragmented MP4 into the HTTP response. Tries each encoder in turn
-// if one fails before producing output (e.g. no GPU present).
 function serveTranscode(res, { input, start, plan, hw, audioIndex = 0 }) {
   const encoders = plan.video === 'copy' ? ['copy'] : encoderOrder(hw);
   let index = 0;

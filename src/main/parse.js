@@ -1,10 +1,26 @@
 'use strict';
 
+const LANG_PATTERNS = [
+  [/\b(multi[- ]?audio|multi[- ]?lang|multi)\b/i, 'Multi'],
+  [/\b(dual[- ]?audio)\b/i, 'Dual Audio'],
+  [/\b(uzb|uzbek|o'zbek)\b/i, 'UZ'],
+  [/\b(rus|russian|ru)\b/i, 'RU'],
+  [/\b(eng|english)\b/i, 'EN'],
+  [/\b(turk|turkish|tr)\b/i, 'TR'],
+  [/\b(jpn|japanese|jap)\b/i, 'JP'],
+  [/\b(kor|korean)\b/i, 'KO'],
+  [/\b(ger|german|deu)\b/i, 'DE'],
+  [/\b(fre|french|fra|vf2?)\b/i, 'FR'],
+  [/\b(spa|spanish|esp|lat)\b/i, 'ES'],
+  [/\b(ita|italian)\b/i, 'IT'],
+  [/\b(hin|hindi)\b/i, 'HI'],
+  [/\b(ara|arabic)\b/i, 'AR']
+];
+
 function parseTags(title) {
   const t = String(title || '').replace(/[._]/g, ' ');
 
   let quality = 'Unknown';
-  // Prefer an explicit pixel height ("1080p") over marketing labels ("UHD" is also used on 1080p BluRay discs).
   const res = /\b(2160p|1080p|1080i|720p|576p|480p|360p)\b/i.exec(t) || /\b(4k|uhd)\b/i.exec(t);
   if (res) {
     const r = res[1].toLowerCase();
@@ -32,7 +48,13 @@ function parseTags(title) {
   const hdrMatch = /\b(HDR10\+|HDR10|HDR|Dolby Vision|DV)(?!\w)/i.exec(t);
   const hdr = hdrMatch ? (/^dv$|dolby/i.test(hdrMatch[1]) ? 'Dolby Vision' : hdrMatch[1].toUpperCase()) : null;
 
-  return { quality, source, codec, hdr };
+  const languages = [];
+  for (const [re, code] of LANG_PATTERNS) {
+    if (re.test(t) && !languages.includes(code)) languages.push(code);
+  }
+  if (!languages.length) languages.push('EN');
+
+  return { quality, source, codec, hdr, languages };
 }
 
 module.exports = { parseTags };

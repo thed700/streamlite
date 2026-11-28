@@ -20,39 +20,200 @@ const fmtTime = (s) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.floor(s % 60);
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
 };
+const fmtDurShort = (s) => {
+  if (!isFinite(s) || s <= 0) return '';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h}h ${m}m` : `${m}m`;
+};
 
-/* ---------- Navigation & Settings ---------- */
+/* ---------- Settings & Preferences ---------- */
+const PREFS_KEY = 'sl_prefs_v1';
+let prefs = {
+  zoom: '1',
+  showHero: true,
+  subSize: 'm',
+  subColor: '#ffffff',
+  subBg: 'soft',
+  subBold: true,
+  seekStep: 10,
+  pauseMin: false,
+  hw: localStorage.getItem('hw') || 'auto'
+};
+try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREFS_KEY) || '{}')); } catch { /* ignore */ }
+
+function savePrefs() {
+  localStorage.setItem('hw', prefs.hw);
+  localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  applyPrefs();
+}
+
+function applyPrefs() {
+  document.documentElement.style.zoom = prefs.zoom || '1';
+  const subEl = $('#subOverlay');
+  subEl.classList.remove('size-s', 'size-m', 'size-l', 'bg-none', 'bg-soft', 'bg-box');
+  subEl.classList.add('size-' + prefs.subSize, 'bg-' + prefs.subBg);
+  subEl.style.color = prefs.subColor;
+  subEl.style.fontWeight = prefs.subBold ? '700' : '500';
+
+  const prev = $('#subPreviewText');
+  if (prev) {
+    prev.style.color = prefs.subColor;
+    prev.style.fontWeight = prefs.subBold ? '700' : '500';
+    prev.style.fontSize = prefs.subSize === 's' ? '15px' : prefs.subSize === 'l' ? '25px' : '20px';
+    prev.style.background = prefs.subBg === 'none' ? 'transparent' : prefs.subBg === 'box' ? 'rgba(0,0,0,.85)' : 'rgba(0,0,0,.48)';
+  }
+
+  $('#setZoom').value = prefs.zoom;
+  $('#setShowHero').checked = prefs.showHero;
+  $('#setSubSize').value = prefs.subSize;
+  $('#setSubColor').value = prefs.subColor;
+  $('#setSubBg').value = prefs.subBg;
+  $('#setSubBold').checked = prefs.subBold;
+  $('#setSeekStep').value = String(prefs.seekStep);
+  $('#setPauseMin').checked = prefs.pauseMin;
+  $('#hw').value = prefs.hw;
+
+  document.querySelectorAll('.cc-sz').forEach((b) => b.classList.toggle('active', b.dataset.sz === prefs.subSize));
+  document.querySelectorAll('.cc-bg').forEach((b) => b.classList.toggle('active', b.dataset.bg === prefs.subBg));
+}
+
+$('#setZoom').addEventListener('change', (e) => { prefs.zoom = e.target.value; savePrefs(); });
+$('#setShowHero').addEventListener('change', (e) => { prefs.showHero = e.target.checked; savePrefs(); if (currentTab !== 'search') renderCatalogView(); });
+$('#setSubSize').addEventListener('change', (e) => { prefs.subSize = e.target.value; savePrefs(); });
+$('#setSubColor').addEventListener('change', (e) => { prefs.subColor = e.target.value; savePrefs(); });
+$('#setSubBg').addEventListener('change', (e) => { prefs.subBg = e.target.value; savePrefs(); });
+$('#setSubBold').addEventListener('change', (e) => { prefs.subBold = e.target.checked; savePrefs(); });
+$('#setSeekStep').addEventListener('change', (e) => { prefs.seekStep = Number(e.target.value) || 10; savePrefs(); });
+$('#setPauseMin').addEventListener('change', (e) => { prefs.pauseMin = e.target.checked; savePrefs(); });
+$('#hw').addEventListener('change', (e) => { prefs.hw = e.target.value; savePrefs(); });
+
+document.querySelectorAll('.snav-btn').forEach((b) => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.snav-btn').forEach((x) => x.classList.toggle('active', x === b));
+    document.querySelectorAll('.ssec').forEach((s) => s.classList.toggle('hidden', s.id !== 'ssec-' + b.dataset.ssec));
+  });
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (prefs.pauseMin && document.hidden && !v.paused && !$('#player').classList.contains('hidden')) {
+    v.pause();
+  }
+});
+
+/* ---------- Watch History & Continue Watching ---------- */
+const HIST_KEY = 'sl_history_v1';
+let watchHistory = [];
+try { watchHistory = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch { watchHistory = []; }
+
+function saveHistoryList() {
+  try { localStorage.setItem(HIST_KEY, JSON.stringify(watchHistory.slice(0, 40))); } catch { /* quota */ }
+}
+
+function recordHistory(meta, posSec, durSec) {
+  if (!meta || !meta.name) return;
+  const key = meta.id || meta.name;
+  const idx = watchHistory.findIndex((h) => (h.id || h.name) === key);
+  const pct = durSec > 0 ? Math.min(100, Math.round((posSec / durSec) * 100)) : 0;
+  const entry = {
+    id: meta.id || '',
+    type: meta.type || 'movie',
+    name: meta.name,
+    poster: meta.poster || '',
+    background: meta.background || meta.poster || '',
+    year: meta.year || '',
+    rating: meta.rating || '',
+    description: meta.description || '',
+    season: meta.season || null,
+    episode: meta.episode || null,
+    position: Math.floor(posSec || 0),
+    duration: Math.floor(durSec || 0),
+    progressPct: pct,
+    lastLink: meta.lastLink || '',
+    updatedAt: Date.now()
+  };
+  if (idx >= 0) watchHistory.splice(idx, 1);
+  watchHistory.unshift(entry);
+  saveHistoryList();
+}
+
+function makePosterCard(it, isContinue) {
+  const card = el('button', 'poster-card');
+  card.type = 'button';
+  const wrap = el('div', 'poster-wrap');
+  const img = el('img', 'poster-img');
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.alt = it.name;
+  img.src = it.poster || '';
+  wrap.append(img);
+  if (isContinue) {
+    const playCircle = el('div', 'cw-play');
+    playCircle.innerHTML = '<svg class="i"><use href="#i-play"/></svg>';
+    wrap.append(playCircle);
+    const bar = el('div', 'cw-bar');
+    const fill = el('div', 'cw-fill');
+    fill.style.width = Math.max(4, it.progressPct || 10) + '%';
+    bar.append(fill);
+    wrap.append(bar);
+  }
+  const t = el('div', 'poster-title', it.name);
+  const subText = isContinue
+    ? [it.season ? `S${it.season}E${it.episode}` : '', it.position ? fmtTime(it.position) : ''].filter(Boolean).join(' • ')
+    : [it.year, it.rating ? '★ ' + it.rating : ''].filter(Boolean).join(' • ');
+  card.append(wrap, t, el('div', 'poster-sub', subText));
+  card.addEventListener('click', () => openDetail(it));
+  return card;
+}
+
+function renderHistoryView() {
+  const grid = $('#historyGrid');
+  grid.replaceChildren();
+  $('#historyEmpty').classList.toggle('hidden', watchHistory.length > 0);
+  watchHistory.forEach((h) => grid.append(makePosterCard(h, true)));
+}
+
+$('#clearHistoryBtn').addEventListener('click', () => {
+  watchHistory = [];
+  saveHistoryList();
+  renderHistoryView();
+  if (currentTab === 'home') renderCatalogView();
+});
+
+/* ---------- Navigation ---------- */
 let currentTab = 'home';
 function switchTab(tab) {
   currentTab = tab;
   $('#detailPage').classList.add('hidden');
   document.querySelectorAll('.nav-btn[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-  const isSearch = tab === 'search';
-  $('#tabDiscover').classList.toggle('hidden', isSearch);
-  $('#tabSearch').classList.toggle('hidden', !isSearch);
-  if (!isSearch) renderCatalogView();
+  $('#tabDiscover').classList.toggle('hidden', !['home', 'movies', 'series'].includes(tab));
+  $('#tabSeeAll').classList.add('hidden');
+  $('#tabHistory').classList.toggle('hidden', tab !== 'history');
+  $('#tabSearch').classList.toggle('hidden', tab !== 'search');
+  $('#tabSettings').classList.toggle('hidden', tab !== 'settings');
+  if (['home', 'movies', 'series'].includes(tab)) renderCatalogView();
+  if (tab === 'history') renderHistoryView();
 }
 document.querySelectorAll('.nav-btn[data-tab]').forEach((b) => {
   b.addEventListener('click', () => switchTab(b.dataset.tab));
 });
 
-const hwSel = $('#hw');
-hwSel.value = localStorage.getItem('hw') || 'auto';
-hwSel.addEventListener('change', () => localStorage.setItem('hw', hwSel.value));
-$('#settingsBtn').addEventListener('click', () => $('#settingsDlg').showModal());
-$('#settingsClose').addEventListener('click', () => $('#settingsDlg').close());
-
-/* ---------- Netflix-style Catalog (Cinemeta with localStorage cache) ---------- */
+/* ---------- Rich Long Catalog Rows (Movies, Series, Anime, Cartoons, Horror, Action, Sci-Fi, Thriller, Comedy) ---------- */
 const CATALOG_DEFS = [
   { id: 'pop_movies', type: 'movie', title: 'Popular - Movies', url: 'https://v3-cinemeta.strem.io/catalog/movie/top.json' },
   { id: 'pop_series', type: 'series', title: 'Popular - Series', url: 'https://v3-cinemeta.strem.io/catalog/series/top.json' },
-  { id: 'top_movies', type: 'movie', title: 'Trending - Movies', url: 'https://v3-cinemeta.strem.io/catalog/movie/imdbRating.json' },
+  { id: 'anime_series', type: 'series', title: 'Anime & Animated Series', url: 'https://v3-cinemeta.strem.io/catalog/series/top/genre=Animation.json' },
+  { id: 'cartoons', type: 'movie', title: 'Cartoons & Animation (Multfilm)', url: 'https://v3-cinemeta.strem.io/catalog/movie/top/genre=Animation.json' },
+  { id: 'horror', type: 'movie', title: 'Horror', url: 'https://v3-cinemeta.strem.io/catalog/movie/top/genre=Horror.json' },
+  { id: 'action', type: 'movie', title: 'Action & Adventure', url: 'https://v3-cinemeta.strem.io/catalog/movie/top/genre=Action.json' },
+  { id: 'scifi', type: 'movie', title: 'Sci-Fi & Fantasy', url: 'https://v3-cinemeta.strem.io/catalog/movie/top/genre=Sci-Fi.json' },
+  { id: 'thriller', type: 'movie', title: 'Thriller & Mystery', url: 'https://v3-cinemeta.strem.io/catalog/movie/top/genre=Thriller.json' },
+  { id: 'comedy', type: 'movie', title: 'Comedy', url: 'https://v3-cinemeta.strem.io/catalog/movie/top/genre=Comedy.json' },
   { id: 'top_series', type: 'series', title: 'Top Rated - Series', url: 'https://v3-cinemeta.strem.io/catalog/series/imdbRating.json' }
 ];
 const catalogData = {};
 
 async function loadCatalog(def) {
-  const cacheKey = 'cat_' + def.id;
+  const cacheKey = 'cat_v2_' + def.id;
   try {
     const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null');
     if (cached && Date.now() - cached.ts < 3600 * 1000 && Array.isArray(cached.items)) {
@@ -61,10 +222,10 @@ async function loadCatalog(def) {
     }
   } catch { /* ignore */ }
   try {
-    const res = await fetch(def.url, { signal: AbortSignal.timeout(9000) });
+    const res = await fetch(def.url, { signal: AbortSignal.timeout(10000) });
     if (!res.ok) return;
     const json = await res.json();
-    const items = (json.metas || []).slice(0, 24).map((m) => ({
+    const items = (json.metas || []).slice(0, 45).map((m) => ({
       id: m.imdb_id || m.id,
       type: def.type,
       name: m.name,
@@ -84,6 +245,19 @@ async function loadCatalog(def) {
   } catch { /* offline */ }
 }
 
+function openSeeAll(title, items, isContinue) {
+  $('#tabDiscover').classList.add('hidden');
+  $('#tabSeeAll').classList.remove('hidden');
+  $('#seeAllTitle').textContent = title;
+  const grid = $('#seeAllGrid');
+  grid.replaceChildren();
+  items.forEach((it) => grid.append(makePosterCard(it, isContinue)));
+}
+$('#seeAllBack').addEventListener('click', () => {
+  $('#tabSeeAll').classList.add('hidden');
+  $('#tabDiscover').classList.remove('hidden');
+});
+
 function renderCatalogView() {
   const defs = CATALOG_DEFS.filter((d) =>
     currentTab === 'home' ? true : currentTab === 'movies' ? d.type === 'movie' : d.type === 'series'
@@ -91,13 +265,12 @@ function renderCatalogView() {
   const firstList = catalogData[defs[0].id] || [];
   const heroItem = firstList[0];
   const hero = $('#heroBanner');
-  if (heroItem) {
+  if (prefs.showHero && heroItem) {
     hero.style.backgroundImage = `url("${heroItem.background || heroItem.poster}")`;
     $('#heroTitle').textContent = heroItem.name;
     $('#heroMeta').textContent = [heroItem.year, heroItem.rating ? '★ ' + heroItem.rating : ''].filter(Boolean).join('  •  ');
-    $('#heroDesc').textContent = heroItem.description || 'Stream instantly in HD or 4K with subtitles.';
-    $('#heroPlayBtn').onclick = () => openDetail(heroItem, true);
-    $('#heroInfoBtn').onclick = () => openDetail(heroItem, false);
+    $('#heroDesc').textContent = heroItem.description || 'Choose your preferred quality, language, and subtitles.';
+    $('#heroInfoBtn').onclick = () => openDetail(heroItem);
     hero.classList.remove('hidden');
   } else {
     hero.classList.add('hidden');
@@ -105,27 +278,34 @@ function renderCatalogView() {
 
   const wrap = $('#catalogRows');
   wrap.replaceChildren();
+
+  // Continue Watching row at top of Home
+  if (currentTab === 'home' && watchHistory.length) {
+    const sec = el('section', 'cat-section');
+    const head = el('div', 'cat-head');
+    head.append(el('h2', null, 'Continue watching'));
+    const see = el('button', 'seeall-btn', 'See All >');
+    see.type = 'button';
+    see.addEventListener('click', () => switchTab('history'));
+    head.append(see);
+    const row = el('div', 'cat-row');
+    watchHistory.slice(0, 20).forEach((h) => row.append(makePosterCard(h, true)));
+    sec.append(head, row);
+    wrap.append(sec);
+  }
+
   defs.forEach((def) => {
     const items = catalogData[def.id];
     if (!items || !items.length) return;
     const sec = el('section', 'cat-section');
     const head = el('div', 'cat-head');
     head.append(el('h2', null, def.title));
+    const see = el('button', 'seeall-btn', 'See All >');
+    see.type = 'button';
+    see.addEventListener('click', () => openSeeAll(def.title, items, false));
+    head.append(see);
     const row = el('div', 'cat-row');
-    items.forEach((it) => {
-      const card = el('button', 'poster-card');
-      card.type = 'button';
-      const img = el('img', 'poster-img');
-      img.loading = 'lazy';
-      img.decoding = 'async';
-      img.alt = it.name;
-      img.src = it.poster;
-      const t = el('div', 'poster-title', it.name);
-      const sub = el('div', 'poster-sub', [it.year, it.rating ? '★ ' + it.rating : ''].filter(Boolean).join(' • '));
-      card.append(img, t, sub);
-      card.addEventListener('click', () => openDetail(it, false));
-      row.append(card);
-    });
+    items.forEach((it) => row.append(makePosterCard(it, false)));
     sec.append(head, row);
     wrap.append(sec);
   });
@@ -133,12 +313,15 @@ function renderCatalogView() {
 
 setTimeout(async () => {
   await Promise.allSettled(CATALOG_DEFS.map(loadCatalog));
-  if (currentTab !== 'search') renderCatalogView();
-}, 40);
+  if (['home', 'movies', 'series'].includes(currentTab)) renderCatalogView();
+}, 30);
 
-/* ---------- Full-Bleed Stremio-Style Detail Page ---------- */
+/* ---------- Full-Bleed Stremio-Style Detail Page & Series Picker ---------- */
 let detailItem = null;
 let detailStreamsRaw = [];
+let seriesEpisodes = [];
+let selectedSeason = 1;
+let selectedEpisode = 1;
 
 function renderDetailMeta(it) {
   $('#detailBg').style.backgroundImage = `url("${it.background || it.poster || ''}")`;
@@ -178,37 +361,118 @@ function renderDetailMeta(it) {
   addFact('Directors', it.director);
 }
 
-async function openDetail(item, autoPlayBest) {
+function renderSeriesPicker() {
+  const picker = $('#seriesPicker');
+  if (!detailItem || detailItem.type !== 'series') {
+    picker.classList.add('hidden');
+    return;
+  }
+  picker.classList.remove('hidden');
+
+  const bySeason = new Map();
+  seriesEpisodes.forEach((ep) => {
+    const s = Number(ep.season) || 1;
+    if (s === 0) return; // skip specials unless needed
+    if (!bySeason.has(s)) bySeason.set(s, []);
+    bySeason.get(s).push(ep);
+  });
+
+  const pills = $('#seasonPills');
+  pills.replaceChildren();
+  const listBox = $('#episodeList');
+  listBox.replaceChildren();
+
+  if (!bySeason.size) {
+    // Fallback if Cinemeta has no episode list yet
+    const sNums = [1, 2, 3, 4, 5];
+    sNums.forEach((s) => {
+      const b = el('button', 'season-pill' + (selectedSeason === s ? ' active' : ''), 'S' + s);
+      b.type = 'button';
+      b.addEventListener('click', () => { selectedSeason = s; selectedEpisode = 1; renderSeriesPicker(); fetchDetailStreams(); });
+      pills.append(b);
+    });
+    $('#epCountBadge').textContent = 'Select episode';
+    for (let e = 1; e <= 12; e++) {
+      const row = el('button', 'ep-row' + (selectedEpisode === e ? ' active' : ''));
+      row.type = 'button';
+      row.append(el('span', 'ep-num', `S${selectedSeason}E${e}`), el('span', 'ep-name', `Episode ${e}`));
+      row.addEventListener('click', () => { selectedEpisode = e; renderSeriesPicker(); fetchDetailStreams(); });
+      listBox.append(row);
+    }
+    return;
+  }
+
+  const seasons = [...bySeason.keys()].sort((a, b) => a - b);
+  if (!bySeason.has(selectedSeason)) selectedSeason = seasons[0];
+  seasons.forEach((s) => {
+    const eps = bySeason.get(s);
+    const b = el('button', 'season-pill' + (selectedSeason === s ? ' active' : ''), `Season ${s}`);
+    b.type = 'button';
+    b.addEventListener('click', () => {
+      selectedSeason = s;
+      selectedEpisode = eps[0] ? Number(eps[0].episode) || 1 : 1;
+      renderSeriesPicker();
+      fetchDetailStreams();
+    });
+    pills.append(b);
+  });
+
+  const activeEps = (bySeason.get(selectedSeason) || []).sort((a, b) => (a.episode || 0) - (b.episode || 0));
+  $('#epCountBadge').textContent = `${seasons.length} Seasons • ${activeEps.length} Episodes`;
+  activeEps.forEach((ep) => {
+    const eNum = Number(ep.episode) || 1;
+    const row = el('button', 'ep-row' + (selectedEpisode === eNum ? ' active' : ''));
+    row.type = 'button';
+    row.append(
+      el('span', 'ep-num', `E${String(eNum).padStart(2, '0')}`),
+      el('span', 'ep-name', ep.name || ep.title || `Episode ${eNum}`)
+    );
+    row.addEventListener('click', () => {
+      selectedEpisode = eNum;
+      renderSeriesPicker();
+      fetchDetailStreams();
+    });
+    listBox.append(row);
+  });
+}
+
+async function openDetail(item) {
   detailItem = { ...item };
   detailStreamsRaw = [];
+  seriesEpisodes = [];
+  selectedSeason = item.season || 1;
+  selectedEpisode = item.episode || 1;
   renderDetailMeta(detailItem);
-  $('#episodeBar').classList.toggle('hidden', item.type !== 'series');
+  renderSeriesPicker();
   $('#detailStreams').replaceChildren();
   $('#detailPage').classList.remove('hidden');
 
-  // Fetch richer metadata (logo, cast, directors, runtime, genres) in background
   if (item.id && /^tt\d+/.test(item.id)) {
-    fetch(`https://v3-cinemeta.strem.io/meta/${item.type}/${item.id}.json`, { signal: AbortSignal.timeout(6000) })
-      .then((r) => r.ok ? r.json() : null)
-      .then((j) => {
-        if (!j || !j.meta || !detailItem || detailItem.id !== item.id) return;
-        const m = j.meta;
-        detailItem = {
-          ...detailItem,
-          background: m.background || detailItem.background,
-          logo: m.logo || detailItem.logo,
-          runtime: m.runtime || detailItem.runtime,
-          genres: m.genres || detailItem.genres,
-          cast: m.cast || detailItem.cast,
-          director: m.director || detailItem.director,
-          description: m.description || detailItem.description
-        };
-        renderDetailMeta(detailItem);
-      })
-      .catch(() => {});
+    try {
+      const r = await fetch(`https://v3-cinemeta.strem.io/meta/${item.type}/${item.id}.json`, { signal: AbortSignal.timeout(6000) });
+      if (r.ok) {
+        const j = await r.json();
+        if (j && j.meta && detailItem && detailItem.id === item.id) {
+          const m = j.meta;
+          detailItem = {
+            ...detailItem,
+            background: m.background || detailItem.background,
+            logo: m.logo || detailItem.logo,
+            runtime: m.runtime || detailItem.runtime,
+            genres: m.genres || detailItem.genres,
+            cast: m.cast || detailItem.cast,
+            director: m.director || detailItem.director,
+            description: m.description || detailItem.description
+          };
+          seriesEpisodes = Array.isArray(m.videos) ? m.videos : [];
+          renderDetailMeta(detailItem);
+          renderSeriesPicker();
+        }
+      }
+    } catch { /* ignore */ }
   }
 
-  await fetchDetailStreams(autoPlayBest);
+  await fetchDetailStreams();
 }
 
 function renderDetailStreams() {
@@ -221,7 +485,7 @@ function renderDetailStreams() {
     return;
   }
   $('#detailStatus').textContent = `${list.length} streams`;
-  list.slice(0, 40).forEach((it) => {
+  list.slice(0, 45).forEach((it) => {
     const btn = el('button', 'stream-card');
     btn.type = 'button';
     const info = el('div', 'stream-info');
@@ -232,22 +496,34 @@ function renderDetailStreams() {
     if (it.seeders != null) meta.append(el('span', null, `👤 ${it.seeders}`));
     if (it.size) meta.append(el('span', null, `💾 ${fmtSize(it.size)}`));
     if (it.codec) meta.append(el('span', null, it.codec));
+    const langs = Array.isArray(it.languages) && it.languages.length ? it.languages : ['EN'];
+    meta.append(el('span', 'lang-badge', '🌐 ' + langs.join(' / ')));
     info.append(meta);
+
     const playIco = el('div', 'stream-play');
     playIco.innerHTML = '<svg class="i" style="width:16px;height:16px"><use href="#i-play"/></svg>';
     btn.append(info, playIco);
     btn.addEventListener('click', () => {
       $('#detailPage').classList.add('hidden');
-      play(it, detailItem.name);
+      const playMeta = {
+        ...detailItem,
+        season: detailItem.type === 'series' ? selectedSeason : null,
+        episode: detailItem.type === 'series' ? selectedEpisode : null,
+        lastLink: it.link
+      };
+      const title = detailItem.type === 'series'
+        ? `${detailItem.name} • S${String(selectedSeason).padStart(2, '0')}E${String(selectedEpisode).padStart(2, '0')}`
+        : detailItem.name;
+      play(it, title, playMeta);
     });
     ul.append(btn);
   });
 }
 
-async function fetchDetailStreams(autoPlayBest) {
+async function fetchDetailStreams() {
   if (!detailItem) return;
   const query = detailItem.type === 'series'
-    ? `${detailItem.name} S${String(Number($('#epSeason').value) || 1).padStart(2, '0')}E${String(Number($('#epNum').value) || 1).padStart(2, '0')}`
+    ? `${detailItem.name} S${String(selectedSeason).padStart(2, '0')}E${String(selectedEpisode).padStart(2, '0')}`
     : detailItem.name;
   $('#detailStatus').textContent = `Searching…`;
   $('#detailStreams').replaceChildren();
@@ -260,7 +536,6 @@ async function fetchDetailStreams(autoPlayBest) {
     return;
   }
 
-  // Populate source filter dropdown
   const sel = $('#detailSourceFilter');
   const sources = [...new Set(detailStreamsRaw.map((x) => x.providerLabel).filter(Boolean))];
   sel.replaceChildren();
@@ -273,16 +548,10 @@ async function fetchDetailStreams(autoPlayBest) {
     sel.append(o);
   });
 
-  if (autoPlayBest) {
-    $('#detailPage').classList.add('hidden');
-    play(detailStreamsRaw[0], detailItem.name);
-    return;
-  }
   renderDetailStreams();
 }
 
 $('#detailSourceFilter').addEventListener('change', renderDetailStreams);
-$('#epFetch').addEventListener('click', () => fetchDetailStreams(false));
 $('#detailClose').addEventListener('click', () => $('#detailPage').classList.add('hidden'));
 
 /* ---------- Torrent Search & Filters ---------- */
@@ -295,9 +564,7 @@ let hasSearched = false;
 
 (async () => {
   const r = await api.providers();
-  if (r.ok) {
-    r.data.forEach((p) => { const o = el('option', null, p.label); o.value = p.id; $('#provider').append(o); });
-  }
+  if (r.ok) r.data.forEach((p) => { const o = el('option', null, p.label); o.value = p.id; $('#provider').append(o); });
 })();
 
 QUALITIES.forEach((q) => {
@@ -339,10 +606,7 @@ $('#searchForm').addEventListener('submit', async (e) => {
   setNotice('Searching across sources…');
   const r = await api.search($('#provider').value || 'all', q);
   if (token !== searchToken) return;
-  if (!r.ok) {
-    setNotice('Search failed: ' + r.error, true);
-    return;
-  }
+  if (!r.ok) { setNotice('Search failed: ' + r.error, true); return; }
   results = r.data;
   hasSearched = true;
   render();
@@ -373,6 +637,8 @@ function render(skipNotice) {
     title.title = it.title;
     const tags = el('div', 'tags');
     if (it.providerLabel) tags.append(el('span', 'tag src', it.providerLabel));
+    const langs = Array.isArray(it.languages) && it.languages.length ? it.languages : ['EN'];
+    tags.append(el('span', 'tag src', '🌐 ' + langs.join('/')));
     [it.quality, it.source, it.codec, it.hdr].filter((t) => t && t !== 'Unknown').forEach((t) => tags.append(el('span', 'tag' + (t === it.quality ? ' q' : ''), t)));
     main.append(title, tags);
 
@@ -413,10 +679,7 @@ $('#linkForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const raw = $('#linkInput').value.trim();
   const link = parseLink(raw) || (/^https?:\/\/\S+$/i.test(raw) ? raw : null);
-  if (!link) {
-    setNotice('That does not look like a magnet link, .torrent URL, or info-hash.', true);
-    return;
-  }
+  if (!link) { setNotice('That does not look like a magnet link, .torrent URL, or info-hash.', true); return; }
   $('#linkInput').value = '';
   play({ title: titleFromLink(link), link });
 });
@@ -487,7 +750,7 @@ if (window.StreamLiteAndroid || window.StreamLiteNative) {
   });
 }
 
-/* ---------- Captions & Subtitles Engine ---------- */
+/* ---------- Captions & Subtitles Engine (with Duration & Line Count) ---------- */
 let subTracks = [];
 let activeSubId = 'off';
 let activeCues = [];
@@ -516,9 +779,7 @@ function parseVttCues(vttText) {
         textLines.push(lines[i].replace(/<[^>]+>/g, ''));
         i++;
       }
-      if (!isNaN(start) && !isNaN(end) && textLines.length) {
-        cues.push({ start, end, text: textLines.join('\n') });
-      }
+      if (!isNaN(start) && !isNaN(end) && textLines.length) cues.push({ start, end, text: textLines.join('\n') });
     }
     i++;
   }
@@ -531,31 +792,26 @@ function srtToVttClient(srt) {
 
 function renderSubtitleOverlay() {
   const box = $('#subOverlay');
-  if (!activeCues.length || activeSubId === 'off') {
-    box.classList.add('hidden');
-    return;
-  }
+  if (!activeCues.length || activeSubId === 'off') { box.classList.add('hidden'); return; }
   const t = position() + subOffset;
   const hit = activeCues.filter((c) => t >= c.start && t <= c.end);
-  if (!hit.length) {
-    box.classList.add('hidden');
-  } else {
-    box.textContent = hit.map((c) => c.text).join('\n');
-    box.classList.remove('hidden');
-  }
+  if (!hit.length) box.classList.add('hidden');
+  else { box.textContent = hit.map((c) => c.text).join('\n'); box.classList.remove('hidden'); }
 }
 
 function renderCcTracks() {
   const box = $('#ccTracks');
   box.replaceChildren();
-  const makeBtn = (id, label) => {
-    const b = el('button', 'cc-track' + (activeSubId === id ? ' active' : ''), label);
+  const makeBtn = (id, label, durInfo) => {
+    const b = el('button', 'cc-track' + (activeSubId === id ? ' active' : ''));
     b.type = 'button';
+    b.append(el('span', null, label));
+    if (durInfo) b.append(el('span', 'cc-dur', durInfo));
     b.addEventListener('click', () => selectSubtitle(id));
     box.append(b);
   };
-  makeBtn('off', 'Off');
-  subTracks.forEach((tr) => makeBtn(tr.id, tr.label));
+  makeBtn('off', 'Off', '');
+  subTracks.forEach((tr) => makeBtn(tr.id, tr.label, tr.durInfo || ''));
   $('#ccBtn').classList.toggle('active', activeSubId !== 'off');
 }
 
@@ -574,7 +830,14 @@ async function selectSubtitle(id) {
       vtt = await res.text();
       tr.vttText = vtt;
     }
-    if (vtt) activeCues = parseVttCues(vtt);
+    if (vtt) {
+      activeCues = parseVttCues(vtt);
+      if (activeCues.length) {
+        const lastEnd = activeCues[activeCues.length - 1].end;
+        tr.durInfo = `${fmtDurShort(lastEnd)} • ${activeCues.length} lines`;
+        renderCcTracks();
+      }
+    }
     renderSubtitleOverlay();
   } catch {
     toast('Could not load subtitle track.');
@@ -583,24 +846,19 @@ async function selectSubtitle(id) {
 
 $('#ccBtn').addEventListener('click', () => $('#ccMenu').classList.toggle('hidden'));
 $('#ccClose').addEventListener('click', () => $('#ccMenu').classList.add('hidden'));
-$('#ccSyncMinus').addEventListener('click', () => { subOffset = Number((subOffset - 0.5).toFixed(1)); $('#ccSyncVal').textContent = (subOffset > 0 ? '+' : '') + subOffset.toFixed(1) + 's'; renderSubtitleOverlay(); });
-$('#ccSyncPlus').addEventListener('click', () => { subOffset = Number((subOffset + 0.5).toFixed(1)); $('#ccSyncVal').textContent = (subOffset > 0 ? '+' : '') + subOffset.toFixed(1) + 's'; renderSubtitleOverlay(); });
+function shiftSubOffset(delta) {
+  subOffset = Number((subOffset + delta).toFixed(1));
+  $('#ccSyncVal').textContent = (subOffset > 0 ? '+' : '') + subOffset.toFixed(1) + 's';
+  renderSubtitleOverlay();
+}
+$('#ccSyncMinus').addEventListener('click', () => shiftSubOffset(-0.5));
+$('#ccSyncPlus').addEventListener('click', () => shiftSubOffset(0.5));
 
 document.querySelectorAll('.cc-sz').forEach((b) => {
-  b.addEventListener('click', () => {
-    document.querySelectorAll('.cc-sz').forEach((x) => x.classList.remove('active'));
-    b.classList.add('active');
-    $('#subOverlay').classList.remove('size-s', 'size-m', 'size-l');
-    $('#subOverlay').classList.add('size-' + b.dataset.sz);
-  });
+  b.addEventListener('click', () => { prefs.subSize = b.dataset.sz; savePrefs(); });
 });
 document.querySelectorAll('.cc-bg').forEach((b) => {
-  b.addEventListener('click', () => {
-    document.querySelectorAll('.cc-bg').forEach((x) => x.classList.remove('active'));
-    b.classList.add('active');
-    $('#subOverlay').classList.remove('bg-none', 'bg-soft', 'bg-box');
-    $('#subOverlay').classList.add('bg-' + b.dataset.bg);
-  });
+  b.addEventListener('click', () => { prefs.subBg = b.dataset.bg; savePrefs(); });
 });
 
 $('#ccFile').addEventListener('change', async (e) => {
@@ -621,10 +879,7 @@ $('#ccOnlineBtn').addEventListener('click', async () => {
   const query = (S && S.searchTitle) || $('#nowTitle').textContent;
   const r = await api.searchSubtitles(query);
   listEl.replaceChildren();
-  if (!r.ok || !r.data.length) {
-    listEl.append(el('p', 'muted small', 'No online subtitles found.'));
-    return;
-  }
+  if (!r.ok || !r.data.length) { listEl.append(el('p', 'muted small', 'No online subtitles found.')); return; }
   r.data.slice(0, 15).forEach((sub) => {
     const b = el('button', 'cc-track', sub.label);
     b.type = 'button';
@@ -645,11 +900,13 @@ $('#ccOnlineBtn').addEventListener('click', async () => {
 const v = $('#video');
 const stage = $('#stage');
 let S = null;
+let currentPlayMeta = null;
 let playToken = 0;
 let dragging = false;
 let lastStats = null;
 let idleTimer = null;
 let connectStart = 0;
+let lastHistSave = 0;
 
 const showView = (name) => {
   $('#browse').classList.toggle('hidden', name !== 'browse');
@@ -683,9 +940,10 @@ function updateOverlayDetail() {
   $('#overlayDetail').textContent = parts.join('  ·  ');
 }
 
-async function play(item, friendlyTitle) {
+async function play(item, friendlyTitle, playMeta) {
   const token = ++playToken;
   S = null;
+  currentPlayMeta = playMeta || { name: friendlyTitle || item.title, lastLink: item.link };
   lastStats = null;
   subTracks = [];
   activeSubId = 'off';
@@ -707,13 +965,16 @@ async function play(item, friendlyTitle) {
   setOverlay('Connecting to peers…');
   updateOverlayDetail();
 
-  const r = await api.start({ source: item.link, hw: hwSel.value });
+  recordHistory(currentPlayMeta, currentPlayMeta.position || 0, currentPlayMeta.duration || 0);
+
+  const r = await api.start({ source: item.link, hw: prefs.hw });
   if (token !== playToken) return;
   if (!r.ok) { setOverlay(r.error, true); return; }
 
   S = {
     ...r.data,
     searchTitle: friendlyTitle || item.title,
+    streamQuality: r.data.resolution || (item.quality && item.quality !== 'Unknown' ? item.quality : ''),
     offset: 0,
     audioIndex: 0,
     mode: r.data.directUrl ? 'direct' : 'stream'
@@ -743,6 +1004,7 @@ async function play(item, friendlyTitle) {
     window.StreamLiteNative.playNative(JSON.stringify({
       url: S.fileUrl,
       title: $('#nowTitle').textContent,
+      quality: S.streamQuality || '',
       subtitles: subTracks
     }));
     return;
@@ -768,10 +1030,11 @@ $('#vlcBtn').addEventListener('click', async () => {
 
 function showBadge() {
   const b = $('#modeBadge');
-  const label = S.mode === 'direct' ? 'Direct' : /^Remux/.test(S.modeLabel) ? 'Remux' : 'Transcode';
-  b.textContent = label;
+  const modeStr = S.mode === 'direct' ? 'Direct' : /^Remux/.test(S.modeLabel) ? 'Remux' : 'Transcode';
+  const parts = [S.streamQuality, S.videoCodec, modeStr].filter(Boolean);
+  b.textContent = parts.join(' • ');
   b.title = S.modeLabel;
-  b.classList.toggle('warn', label === 'Transcode');
+  b.classList.toggle('warn', modeStr === 'Transcode');
   b.classList.remove('hidden');
 }
 
@@ -825,6 +1088,11 @@ function updateUi() {
   $('#seek').disabled = !(d && isFinite(d));
   $('#time').textContent = fmtTime(p) + ' / ' + (d && isFinite(d) ? fmtTime(d) : '--:--');
 
+  if (S && currentPlayMeta && Date.now() - lastHistSave > 5000 && p > 3) {
+    lastHistSave = Date.now();
+    recordHistory(currentPlayMeta, p, d);
+  }
+
   let bufEnd = 0;
   for (let i = 0; i < v.buffered.length; i++) {
     if (v.currentTime >= v.buffered.start(i) && v.currentTime <= v.buffered.end(i)) bufEnd = v.buffered.end(i);
@@ -847,6 +1115,7 @@ function renderStats() {
   if (!S || !lastStats) { box.textContent = ''; return; }
   const s = lastStats;
   box.textContent = [
+    'Quality   ' + (S.streamQuality || 'Auto') + (S.videoCodec ? ' (' + S.videoCodec + ')' : ''),
     'Download  ' + fmtSpeed(s.downSpeed),
     'Upload    ' + fmtSpeed(s.upSpeed),
     'Peers     ' + s.peers,
@@ -897,6 +1166,8 @@ function flashBig() {
 function togglePlay() {
   if (v.paused) v.play().catch(() => {}); else v.pause();
   flashBig();
+  wake();
+  if (S && S.streamQuality) toast(`Playing: ${S.streamQuality}${S.videoCodec ? ' • ' + S.videoCodec : ''}`, 1800);
 }
 function toggleFs() {
   if (document.fullscreenElement) document.exitFullscreen();
@@ -906,8 +1177,8 @@ function toggleFs() {
 v.addEventListener('click', togglePlay);
 v.addEventListener('dblclick', toggleFs);
 $('#play').addEventListener('click', togglePlay);
-$('#rew').addEventListener('click', () => seekTo(position() - 10));
-$('#fwd').addEventListener('click', () => seekTo(position() + 10));
+$('#rew').addEventListener('click', () => seekTo(position() - prefs.seekStep));
+$('#fwd').addEventListener('click', () => seekTo(position() + prefs.seekStep));
 $('#mute').addEventListener('click', () => { v.muted = !v.muted; });
 $('#vol').addEventListener('input', (e) => { v.volume = Number(e.target.value); v.muted = false; });
 $('#speed').addEventListener('change', (e) => { v.defaultPlaybackRate = Number(e.target.value); v.playbackRate = Number(e.target.value); });
@@ -944,6 +1215,9 @@ document.querySelectorAll('.controls button, .topbar button, .controls select').
 document.addEventListener('fullscreenchange', updateUi);
 
 async function leave() {
+  if (S && currentPlayMeta && position() > 3) {
+    recordHistory(currentPlayMeta, position(), duration());
+  }
   playToken++;
   S = null;
   v.pause();
@@ -953,6 +1227,7 @@ async function leave() {
   $('#toast').classList.add('hidden');
   $('#ccMenu').classList.add('hidden');
   showView('browse');
+  if (['home', 'history'].includes(currentTab)) renderCatalogView();
   await api.stop();
 }
 $('#back').addEventListener('click', leave);
@@ -969,11 +1244,18 @@ document.addEventListener('keydown', (e) => {
   wake();
   switch (e.key) {
     case ' ': e.preventDefault(); togglePlay(); break;
-    case 'ArrowRight': e.preventDefault(); seekTo(position() + 10); break;
-    case 'ArrowLeft': e.preventDefault(); seekTo(position() - 10); break;
+    case 'ArrowRight': e.preventDefault(); seekTo(position() + prefs.seekStep); break;
+    case 'ArrowLeft': e.preventDefault(); seekTo(position() - prefs.seekStep); break;
     case 'ArrowUp': e.preventDefault(); v.volume = Math.min(1, v.volume + 0.1); $('#vol').value = String(v.volume); break;
     case 'ArrowDown': e.preventDefault(); v.volume = Math.max(0, v.volume - 0.1); $('#vol').value = String(v.volume); break;
-    case 'c': case 'C': $('#ccMenu').classList.toggle('hidden'); break;
+    case 'c': case 'C': case 's': case 'S': $('#ccMenu').classList.toggle('hidden'); break;
+    case 'i': case 'I': case 'd': case 'D': $('#statsBox').classList.toggle('hidden'); break;
+    case 'g': case 'G': shiftSubOffset(-0.5); toast(`Subtitles sync: ${subOffset}s`, 1500); break;
+    case 'h': case 'H': shiftSubOffset(0.5); toast(`Subtitles sync: ${subOffset}s`, 1500); break;
+    case '-': prefs.subSize = prefs.subSize === 'l' ? 'm' : 's'; savePrefs(); break;
+    case '=': prefs.subSize = prefs.subSize === 's' ? 'm' : 'l'; savePrefs(); break;
+    case '[': { const sel = $('#speed'); if (sel.selectedIndex > 0) { sel.selectedIndex--; sel.dispatchEvent(new Event('change')); } break; }
+    case ']': { const sel = $('#speed'); if (sel.selectedIndex < sel.options.length - 1) { sel.selectedIndex++; sel.dispatchEvent(new Event('change')); } break; }
     case 'f': case 'F': toggleFs(); break;
     case 'm': case 'M': v.muted = !v.muted; break;
     case 'Escape': if (!document.fullscreenElement) leave(); break;
@@ -989,6 +1271,8 @@ stage.addEventListener('mousemove', wake);
 stage.addEventListener('pointerdown', wake);
 stage.addEventListener('mouseleave', () => { if (!v.paused) stage.classList.add('idle'); });
 v.addEventListener('pause', wake);
+
+applyPrefs();
 
 {
   const wanted = new URLSearchParams(location.search).get('play');

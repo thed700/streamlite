@@ -12,6 +12,7 @@
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M12 3l9 7.5V21h-6v-6H9v6H3V10.5L12 3z"/></symbol>
     <symbol id="i-movie" viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm2 2v3h3V6H6zm5 0v3h2V6h-2zm4 0v3h3V6h-3zM6 11v7h12v-7H6z"/></symbol>
     <symbol id="i-series" viewBox="0 0 24 24"><path d="M3 5h18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm0 2v10h18V7H3zm5 13h8v2H8v-2z"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M13 3a9 9 0 1 0 8.9 10h-2A7 7 0 1 1 13 5c1.9 0 3.6.8 4.9 2L15 10h7V3l-2.6 2.6A9 9 0 0 0 13 3zm-1 5v5l4.2 2.5.8-1.2-3.5-2.1V8H12z"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 1 0 4.7 13.3l4.7 4.7 1.4-1.4-4.7-4.7A7.5 7.5 0 0 0 10.5 3zm0 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10.6 13.4a1 1 0 0 1 0-1.4l3.5-3.5a3 3 0 1 1 4.2 4.2l-2.1 2.1a1 1 0 0 1-1.4-1.4l2.1-2.1a1 1 0 1 0-1.4-1.4l-3.5 3.5a1 1 0 0 1-1.4 0zm2.8-2.8a1 1 0 0 1 0 1.4l-3.5 3.5a3 3 0 1 1-4.2-4.2l2.1-2.1a1 1 0 1 1 1.4 1.4l-2.1 2.1a1 1 0 1 0 1.4 1.4l3.5-3.5a1 1 0 0 1 1.4 0z"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M19.1 12.9c.1-.3.1-.6.1-.9s0-.6-.1-.9l2-1.6a.5.5 0 0 0 .1-.6l-1.9-3.3a.5.5 0 0 0-.6-.2l-2.4 1a7 7 0 0 0-1.5-.9l-.4-2.5a.5.5 0 0 0-.5-.4h-3.8a.5.5 0 0 0-.5.4l-.4 2.5a7 7 0 0 0-1.5.9l-2.4-1a.5.5 0 0 0-.6.2L2.7 8.9a.5.5 0 0 0 .1.6l2 1.6c-.1.3-.1.6-.1.9s0 .6.1.9l-2 1.6a.5.5 0 0 0-.1.6l1.9 3.3c.1.2.4.3.6.2l2.4-1c.5.4 1 .7 1.5.9l.4 2.5c0 .2.2.4.5.4h3.8c.3 0 .5-.2.5-.4l.4-2.5c.5-.2 1-.5 1.5-.9l2.4 1c.2.1.5 0 .6-.2l1.9-3.3a.5.5 0 0 0-.1-.6l-2-1.6zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></symbol>
@@ -37,11 +38,12 @@
       <button class="nav-btn active" data-tab="home" title="Home" aria-label="Home"><svg class="i"><use href="#i-home"/></svg><span>Home</span></button>
       <button class="nav-btn" data-tab="movies" title="Movies" aria-label="Movies"><svg class="i"><use href="#i-movie"/></svg><span>Movies</span></button>
       <button class="nav-btn" data-tab="series" title="Series" aria-label="Series"><svg class="i"><use href="#i-series"/></svg><span>Series</span></button>
+      <button class="nav-btn" data-tab="history" title="History" aria-label="History"><svg class="i"><use href="#i-history"/></svg><span>History</span></button>
       <button class="nav-btn" data-tab="search" title="Torrents & Link" aria-label="Search"><svg class="i"><use href="#i-link"/></svg><span>Torrents</span></button>
       <div class="rail-spacer"></div>
       <button id="phoneBtn" class="nav-btn hidden" title="Phone access" aria-label="Phone access"><svg class="i"><use href="#i-phone"/></svg><span>Phone</span></button>
       <button id="changeServer" class="nav-btn hidden" title="Connect to PC" aria-label="Connect to PC"><svg class="i"><use href="#i-phone"/></svg><span>PC Mode</span></button>
-      <button id="settingsBtn" class="nav-btn" title="Settings" aria-label="Settings"><svg class="i"><use href="#i-settings"/></svg><span>Settings</span></button>
+      <button class="nav-btn" data-tab="settings" title="Settings" aria-label="Settings"><svg class="i"><use href="#i-settings"/></svg><span>Settings</span></button>
     </aside>
 
     <div class="main-col">
@@ -66,12 +68,30 @@
               <p id="heroMeta" class="hero-meta"></p>
               <p id="heroDesc" class="hero-desc"></p>
               <div class="hero-actions">
-                <button id="heroPlayBtn" class="primary lg" type="button"><svg class="i"><use href="#i-play"/></svg>Watch Now</button>
-                <button id="heroInfoBtn" class="ghost lg" type="button">All Streams</button>
+                <button id="heroInfoBtn" class="primary lg" type="button"><svg class="i"><use href="#i-play"/></svg>Choose Stream</button>
               </div>
             </div>
           </div>
           <div id="catalogRows" class="catalog-rows"></div>
+        </section>
+
+        <!-- See All Grid View -->
+        <section id="tabSeeAll" class="tab-panel hidden">
+          <div class="seeall-head">
+            <button id="seeAllBack" class="ghost sm" type="button"><svg class="i"><use href="#i-back"/></svg>Back</button>
+            <h2 id="seeAllTitle"></h2>
+          </div>
+          <div id="seeAllGrid" class="poster-grid"></div>
+        </section>
+
+        <!-- Watch History & Continue Watching View -->
+        <section id="tabHistory" class="tab-panel hidden">
+          <div class="seeall-head">
+            <h2>Watch History &amp; Continue Watching</h2>
+            <button id="clearHistoryBtn" class="ghost sm" type="button">Clear History</button>
+          </div>
+          <p id="historyEmpty" class="notice hidden">No watched movies or series yet. Start watching something to track your progress here.</p>
+          <div id="historyGrid" class="poster-grid"></div>
         </section>
 
         <!-- Torrent Search & Paste Link View -->
@@ -103,6 +123,124 @@
           <p id="notice" class="notice">Search for any movie, series, anime, or paste a magnet link above.</p>
           <ul id="results" class="results"></ul>
         </section>
+
+        <!-- Stremio-Style Settings & Shortcuts View -->
+        <section id="tabSettings" class="tab-panel hidden">
+          <div class="settings-layout">
+            <nav class="settings-nav" aria-label="Settings sections">
+              <div class="settings-grp">PREFERENCES</div>
+              <button class="snav-btn active" data-ssec="interface" type="button">Interface</button>
+              <button class="snav-btn" data-ssec="player" type="button">Player &amp; Subtitles</button>
+              <div class="settings-grp">THIS DEVICE</div>
+              <button class="snav-btn" data-ssec="playback" type="button">Playback &amp; App</button>
+              <div class="settings-grp">HELP</div>
+              <button class="snav-btn" data-ssec="shortcuts" type="button">Shortcuts</button>
+            </nav>
+
+            <div class="settings-body">
+              <div id="ssec-interface" class="ssec">
+                <h1>Interface</h1>
+                <div class="scard">
+                  <div class="srow">
+                    <span>Interface Zoom</span>
+                    <select id="setZoom">
+                      <option value="0.9">90%</option>
+                      <option value="1" selected>100%</option>
+                      <option value="1.15">115%</option>
+                      <option value="1.25">125%</option>
+                    </select>
+                  </div>
+                  <div class="srow">
+                    <span>Show Featured Spotlight Banner</span>
+                    <input id="setShowHero" type="checkbox" checked>
+                  </div>
+                </div>
+              </div>
+
+              <div id="ssec-player" class="ssec hidden">
+                <h1>Player &amp; Subtitles</h1>
+                <div class="sub-preview-box">
+                  <div id="subPreviewText" class="sub-preview-text">I'll be there in a minute.</div>
+                </div>
+                <div class="scard">
+                  <div class="srow">
+                    <span>Default Subtitles Size</span>
+                    <select id="setSubSize">
+                      <option value="s">Small (75%)</option>
+                      <option value="m" selected>Medium (100%)</option>
+                      <option value="l">Large (125%)</option>
+                    </select>
+                  </div>
+                  <div class="srow">
+                    <span>Subtitles Color</span>
+                    <select id="setSubColor">
+                      <option value="#ffffff" selected>White</option>
+                      <option value="#ffe066">Yellow</option>
+                      <option value="#74c0fc">Cyan</option>
+                    </select>
+                  </div>
+                  <div class="srow">
+                    <span>Subtitles Background</span>
+                    <select id="setSubBg">
+                      <option value="none">Transparent</option>
+                      <option value="soft" selected>Soft Dark</option>
+                      <option value="box">Solid Box</option>
+                    </select>
+                  </div>
+                  <div class="srow">
+                    <span>Bold Subtitles</span>
+                    <input id="setSubBold" type="checkbox" checked>
+                  </div>
+                  <div class="srow">
+                    <span>Arrow Keys Seek Time</span>
+                    <select id="setSeekStep">
+                      <option value="5">5 seconds</option>
+                      <option value="10" selected>10 seconds</option>
+                      <option value="30">30 seconds</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div id="ssec-playback" class="ssec hidden">
+                <h1>Playback &amp; App</h1>
+                <div class="scard">
+                  <div class="srow">
+                    <span>Hardware Video Encoder</span>
+                    <select id="hw">
+                      <option value="auto">Auto (GPU, then CPU)</option>
+                      <option value="cpu">CPU only (Low-end fallback)</option>
+                      <option value="qsv">Intel QuickSync</option>
+                      <option value="nvenc">NVIDIA NVENC</option>
+                      <option value="amf">AMD AMF</option>
+                    </select>
+                  </div>
+                  <div class="srow">
+                    <span>Pause playback when minimized</span>
+                    <input id="setPauseMin" type="checkbox">
+                  </div>
+                </div>
+              </div>
+
+              <div id="ssec-shortcuts" class="ssec hidden">
+                <h1>Shortcuts</h1>
+                <div class="scard">
+                  <div class="srow"><span>Play / Pause</span><kbd>Space</kbd></div>
+                  <div class="srow"><span>Seek Forward / Backward</span><span><kbd>←</kbd> <kbd>→</kbd></span></div>
+                  <div class="srow"><span>Adjust Volume</span><span><kbd>↑</kbd> <kbd>↓</kbd></span></div>
+                  <div class="srow"><span>Toggle Mute</span><kbd>M</kbd></div>
+                  <div class="srow"><span>Toggle Subtitles Menu</span><span><kbd>C</kbd> or <kbd>S</kbd></span></div>
+                  <div class="srow"><span>Adjust Subtitles Size</span><span><kbd>-</kbd> / <kbd>=</kbd></span></div>
+                  <div class="srow"><span>Adjust Subtitles Delay</span><span><kbd>G</kbd> / <kbd>H</kbd></span></div>
+                  <div class="srow"><span>Adjust Playback Speed</span><span><kbd>[</kbd> / <kbd>]</kbd></span></div>
+                  <div class="srow"><span>Toggle Statistics / Quality Info</span><span><kbd>I</kbd> or <kbd>D</kbd></span></div>
+                  <div class="srow"><span>Toggle Fullscreen</span><kbd>F</kbd></div>
+                  <div class="srow"><span>Exit Fullscreen / Go Back</span><kbd>Esc</kbd></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
 
@@ -120,12 +258,17 @@
           <div id="detailMeta" class="detail-meta"></div>
           <p id="detailDesc" class="detail-desc"></p>
           <div id="detailFacts" class="detail-facts"></div>
-          <div id="episodeBar" class="episode-bar hidden">
-            <label>Season <input id="epSeason" type="number" min="1" value="1"></label>
-            <label>Episode <input id="epNum" type="number" min="1" value="1"></label>
-            <button id="epFetch" class="primary sm" type="button">Find Episode</button>
+
+          <!-- Series Seasons & Episodes Picker -->
+          <div id="seriesPicker" class="series-picker hidden">
+            <div class="series-head">
+              <div id="seasonPills" class="season-pills"></div>
+              <span id="epCountBadge" class="muted small"></span>
+            </div>
+            <div id="episodeList" class="episode-list"></div>
           </div>
         </div>
+
         <div class="detail-right">
           <div class="streams-header">
             <select id="detailSourceFilter" aria-label="Filter streams by source">
@@ -226,28 +369,12 @@
             <option value="2">2x</option>
           </select>
           <button id="dl" class="icon" type="button" title="Download this video" aria-label="Download"><svg class="i"><use href="#i-dl"/></svg></button>
-          <button id="statsToggle" class="icon" type="button" title="Stats" aria-label="Stats"><svg class="i"><use href="#i-stats"/></svg></button>
+          <button id="statsToggle" class="icon" type="button" title="Stats (I)" aria-label="Stats"><svg class="i"><use href="#i-stats"/></svg></button>
           <button id="fs" class="icon" type="button" title="Fullscreen (F)" aria-label="Fullscreen"><svg class="i"><use href="#i-fs"/></svg></button>
         </div>
       </div>
     </div>
   </div>
-
-  <!-- Settings Dialog -->
-  <dialog id="settingsDlg" class="dlg">
-    <h2>Playback &amp; Performance Settings</h2>
-    <p class="muted">Choose your hardware encoder for non-MP4 videos (HEVC/MKV/AVI). Auto tries GPU first, then CPU.</p>
-    <label class="field settings-field">Video Encoder
-      <select id="hw">
-        <option value="auto">Auto (GPU, then CPU)</option>
-        <option value="cpu">CPU only (Low-end fallback)</option>
-        <option value="qsv">Intel QuickSync</option>
-        <option value="nvenc">NVIDIA NVENC</option>
-        <option value="amf">AMD AMF</option>
-      </select>
-    </label>
-    <div class="dlgbtns"><button id="settingsClose" class="primary" type="button">Done</button></div>
-  </dialog>
 
   <!-- Phone Access Dialog -->
   <dialog id="phoneDlg" class="dlg">

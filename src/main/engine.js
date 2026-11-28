@@ -27,7 +27,7 @@ function canPlayDirect(ext, info) {
   if (!info) return ext === '.mp4' || ext === '.m4v' || ext === '.webm';
   const { video, audio, tenBit, audioTracks } = info;
   if (!video || tenBit) return false;
-  if (audioTracks && audioTracks.length > 1) return false; // allow switching tracks via ffmpeg when multiple exist
+  if (audioTracks && audioTracks.length > 1) return false;
   if (ext === '.mp4' || ext === '.m4v') {
     return (video === 'h264' || video === 'av1') && (!audio || audio === 'aac' || audio === 'mp3');
   }
@@ -166,6 +166,8 @@ class Engine {
         name: file.name,
         size: file.length,
         duration: info ? info.duration : 0,
+        resolution: info ? info.resolution : '',
+        videoCodec: info && info.video ? info.video.toUpperCase() : '',
         directUrl: direct ? fileUrl : null,
         fileUrl,
         streamUrl: `http://127.0.0.1:${this.port}/stream/${id}`,
@@ -259,7 +261,6 @@ class Engine {
   }
 
   _handle(req, res) {
-    // Allow local player + local VLC/mpv on loopback
     const host = req.headers.host || '';
     if (!host.startsWith('127.0.0.1:') && !host.startsWith('localhost:')) {
       res.writeHead(403);

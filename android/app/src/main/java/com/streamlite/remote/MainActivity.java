@@ -36,7 +36,9 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.PlayerView;
 
 import org.json.JSONArray;
@@ -48,6 +50,7 @@ import org.libtorrent4j.SettingsPack;
 import org.libtorrent4j.TorrentFlags;
 import org.libtorrent4j.TorrentHandle;
 import org.libtorrent4j.TorrentInfo;
+import org.libtorrent4j.TorrentStatus;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -74,16 +77,17 @@ import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * StreamLite Android: Dual-mode player.
- * 1) Standalone Mode: searches sources, streams torrents via libtorrent4j + piece-aware HTTP Range server,
- *    and plays any video format natively with Media3 ExoPlayer (with subtitles) or external VLC.
- * 2) PC Remote Mode: connects to a StreamLite Desktop server over Wi-Fi/VPN.
- */
 public class MainActivity extends Activity {
     private static final String PREFS = "streamlite";
     private static final String KEY_URL = "server_url";
     private static final String STANDALONE_URL = "file:///android_asset/www/index.html";
+    private static final String EXTRA_TRACKERS =
+            "&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"
+            + "&tr=udp%3A%2F%2Fopen.tracker.cl%3A1337%2Fannounce"
+            + "&tr=udp%3A%2F%2Ftracker.torrent.eu.org%3A451%2Fannounce"
+            + "&tr=udp%3A%2F%2Fopen.stealth.si%3A80%2Fannounce"
+            + "&tr=udp%3A%2F%2Fexodus.desync.com%3A6969%2Fannounce"
+            + "&tr=udp%3A%2F%2Ftracker.openbittorrent.com%3A6969%2Fannounce";
 
     private SharedPreferences prefs;
     private WebView web;
@@ -91,18 +95,17 @@ public class MainActivity extends Activity {
     private View customView;
     private WebChromeClient.CustomViewCallback customCallback;
 
-    // Native ExoPlayer overlay
     private FrameLayout nativePlayerWrap;
     private PlayerView playerView;
     private ExoPlayer exoPlayer;
 
-    // Standalone torrent engine + local HTTP server
     private final ExecutorService bg = Executors.newCachedThreadPool();
     private SessionManager ltSession;
     private volatile TorrentHandle activeHandle;
     private volatile File activeVideoFile;
     private volatile long activeVideoSize = 0;
     private volatile int activeFirstPiece = 0;
+    private volatile int activeLastPiece = 0;
     private volatile int activePieceLength = 0;
     private final List<File> activeSubFiles = new ArrayList<>();
     private File cacheDir;
@@ -135,7 +138,7 @@ public class MainActivity extends Activity {
     private void startHttpServer() {
         bg.execute(() -> {
             try {
-                httpServer = new ServerSocket(0, 24, InetAddress.getByName("127.0.0.1"));
+                httpServer = new ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"));
                 httpPort = httpServer.getLocalPort();
                 while (running && !httpServer.isClosed()) {
                     final Socket client = httpServer.accept();
@@ -152,10 +155,10 @@ public class MainActivity extends Activity {
             if (!th.havePiece(piece)) {
                 th.piecePriority(piece, Priority.TOP_PRIORITY);
                 th.setPieceDeadline(piece, 0);
-                long deadline = System.currentTimeMillis() + 20000;
+                long deadline = System.currentTimeMillis() + 25000;
                 while (running && sid == streamSessionId && System.currentTimeMillis() < deadline) {
                     if (th.havePiece(piece)) break;
-                    Thread.sleep(200);
+                    Thread.sleep(150);
                 }
             }
         } catch (Exception ignored) { }
@@ -230,14 +233,14 @@ public class MainActivity extends Activity {
                 byte[] buf = new byte[65536];
                 while (left > 0 && running && sid == streamSessionId) {
                     if (activePieceLength > 0) {
-                        int piece = activeFirstPiece + (int) (pos / activePieceLength);
+                        int piece = Math.min(activeLastPiece, activeFirstPiece + (int) (pos / activePieceLength));
                         waitForPiece(piece, sid);
                     }
                     raf.seek(pos);
                     int toRead = (int) Math.min(buf.length, left);
                     int n = raf.read(buf, 0, toRead);
                     if (n <= 0) {
-                        Thread.sleep(200);
+                        Thread.sleep(150);
                         continue;
                     }
                     out.write(buf, 0, n);
@@ -421,7 +424,7 @@ public class MainActivity extends Activity {
 
     // ---------- Native Media3 ExoPlayer Overlay ----------
 
-    private void openExoPlayer(String streamUrl, String title, JSONArray subs) {
+    private void openExoPlayer(String streamUrl, String title, String quality, JSONArray subs) {
         closeExoPlayer(false);
         setFullscreenUi(true);
 
@@ -435,12 +438,21 @@ public class MainActivity extends Activity {
 
         LinearLayout topActions = new LinearLayout(this);
         topActions.setOrientation(LinearLayout.HORIZONTAL);
-        topActions.setPadding(dp(14), dp(14), dp(14), dp(14));
+        topActions.setPadding(dp(12), dp(12), dp(12), dp(12));
 
         Button backBtn = new Button(this);
         backBtn.setText("Back");
         backBtn.setOnClickListener(v -> closeExoPlayer(true));
         topActions.addView(backBtn);
+
+        if (quality != null && !quality.isEmpty()) {
+            TextView qBadge = new TextView(this);
+            qBadge.setText("  " + quality + "  ");
+            qBadge.setTextColor(Color.parseColor("#46d369"));
+            qBadge.setBackgroundColor(Color.parseColor("#CC14141b"));
+            qBadge.setPadding(dp(8), dp(6), dp(8), dp(6));
+            topActions.addView(qBadge);
+        }
 
         Button vlcBtn = new Button(this);
         vlcBtn.setText("Open in VLC");
@@ -450,11 +462,17 @@ public class MainActivity extends Activity {
         nativePlayerWrap.addView(topActions, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
         root.addView(nativePlayerWrap, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        exoPlayer = new ExoPlayer.Builder(this).build();
+        DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
+                .setConnectTimeoutMs(15000)
+                .setReadTimeoutMs(30000)
+                .setAllowCrossProtocolRedirects(true);
+        exoPlayer = new ExoPlayer.Builder(this)
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
+                .build();
         exoPlayer.addListener(new Player.Listener() {
             @Override
             public void onPlayerError(PlaybackException error) {
-                Toast.makeText(MainActivity.this, "Playback error — try 'Open in VLC' above.", Toast.LENGTH_LONG).show();
+                Toast.makeText(MainActivity.this, "Format issue — tap 'Open in VLC' above.", Toast.LENGTH_LONG).show();
             }
         });
         playerView.setPlayer(exoPlayer);
@@ -532,7 +550,6 @@ public class MainActivity extends Activity {
                 arr.put(new JSONObject().put("id", "knaben").put("label", "Knaben (Multi)"));
                 arr.put(new JSONObject().put("id", "apibay").put("label", "apibay"));
                 arr.put(new JSONObject().put("id", "torrentio").put("label", "Torrentio"));
-                arr.put(new JSONObject().put("id", "archive").put("label", "Internet Archive"));
                 return new JSONObject().put("ok", true).put("data", arr).toString();
             } catch (Exception e) {
                 return "{\"ok\":false,\"error\":\"Provider error\"}";
@@ -584,7 +601,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 try {
                     JSONObject o = new JSONObject(jsonArgs);
-                    openExoPlayer(o.getString("url"), o.optString("title", "StreamLite"), o.optJSONArray("subtitles"));
+                    openExoPlayer(o.getString("url"), o.optString("title", "StreamLite"), o.optString("quality", ""), o.optJSONArray("subtitles"));
                 } catch (Exception e) {
                     Toast.makeText(MainActivity.this, "Player error: " + e.getMessage(), Toast.LENGTH_LONG).show();
                 }
@@ -660,6 +677,22 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void emitJsStats(TorrentHandle th) {
+        if (th == null || web == null) return;
+        try {
+            TorrentStatus st = th.status();
+            JSONObject o = new JSONObject()
+                    .put("peers", st.numPeers())
+                    .put("downSpeed", st.downloadRate())
+                    .put("upSpeed", st.uploadRate())
+                    .put("progress", st.progress())
+                    .put("downloaded", st.totalWantedDone());
+            runOnUiThread(() -> {
+                if (web != null) web.evaluateJavascript("if(window.__slStats)window.__slStats(" + o.toString() + ");", null);
+            });
+        } catch (Exception ignored) { }
+    }
+
     private String errJson(String msg) {
         try { return new JSONObject().put("ok", false).put("error", msg == null ? "Error" : msg).toString(); }
         catch (Exception e) { return "{\"ok\":false,\"error\":\"Error\"}"; }
@@ -686,6 +719,7 @@ public class MainActivity extends Activity {
         activeVideoSize = 0;
         activePieceLength = 0;
         activeFirstPiece = 0;
+        activeLastPiece = 0;
         activeSubFiles.clear();
         deleteDir(cacheDir);
     }
@@ -696,7 +730,11 @@ public class MainActivity extends Activity {
         if (!cacheDir.exists()) cacheDir.mkdirs();
         ensureLtSession();
 
-        emitJsStatus("Fetching torrent metadata from peers...");
+        if (source.toLowerCase(Locale.US).startsWith("magnet:") && !source.contains("&tr=")) {
+            source = source + EXTRA_TRACKERS;
+        }
+
+        emitJsStatus("Finding peers & fetching metadata...");
         byte[] torrentBytes;
         if (source.toLowerCase(Locale.US).startsWith("magnet:")) {
             torrentBytes = ltSession.fetchMagnet(source, 40, cacheDir);
@@ -705,7 +743,7 @@ public class MainActivity extends Activity {
         }
         if (sid != streamSessionId) throw new Exception("Cancelled");
         if (torrentBytes == null || torrentBytes.length == 0) {
-            throw new Exception("No peers responded. Try a release with more seeders.");
+            throw new Exception("No peers responded. Try another stream with more seeders.");
         }
 
         TorrentInfo ti = TorrentInfo.bdecode(torrentBytes);
@@ -739,12 +777,13 @@ public class MainActivity extends Activity {
 
         activePieceLength = pieceLen;
         activeFirstPiece = firstPiece;
+        activeLastPiece = lastPiece;
         activeVideoSize = bestSize;
         activeVideoFile = new File(cacheDir, ti.files().filePath(bestIdx));
 
         if (th != null) {
             th.resume();
-            for (int p = firstPiece; p <= Math.min(lastPiece, firstPiece + 2); p++) {
+            for (int p = firstPiece; p <= Math.min(lastPiece, firstPiece + 3); p++) {
                 th.piecePriority(p, Priority.TOP_PRIORITY);
                 th.setPieceDeadline(p, 0);
             }
@@ -767,11 +806,13 @@ public class MainActivity extends Activity {
                     .put("url", "http://127.0.0.1:" + httpPort + "/sub/" + i));
         }
 
-        emitJsStatus("Buffering start of video...");
-        long deadline = System.currentTimeMillis() + 45000;
+        emitJsStatus("Buffering video header...");
+        long deadline = System.currentTimeMillis() + 50000;
         while (sid == streamSessionId && System.currentTimeMillis() < deadline) {
-            if (activeVideoFile.exists() && (th == null || th.havePiece(firstPiece))) break;
-            Thread.sleep(300);
+            emitJsStats(th);
+            boolean ready = activeVideoFile.exists() && (th == null || (th.havePiece(firstPiece) && (firstPiece == lastPiece || th.havePiece(firstPiece + 1))));
+            if (ready) break;
+            Thread.sleep(500);
         }
 
         String fileUrl = "http://127.0.0.1:" + httpPort + "/video";
@@ -788,7 +829,7 @@ public class MainActivity extends Activity {
                 .put("subtitles", subArr);
     }
 
-    // ---------- Android Direct Provider Search (No CORS) ----------
+    // ---------- Android Direct Provider Search ----------
 
     private JSONArray performAndroidSearch(String provider, String query) throws Exception {
         Map<String, JSONObject> dedup = new LinkedHashMap<>();
@@ -812,7 +853,7 @@ public class MainActivity extends Activity {
                                 if (hash.isEmpty()) continue;
                                 String title = m.optString("title_long", m.optString("title")) + " [" + t.optString("quality") + "] [YTS]";
                                 JSONObject item = makeItem("YTS", title, t.optLong("size_bytes"), t.optInt("seeds"), t.optInt("peers"),
-                                        "magnet:?xt=urn:btih:" + hash + "&dn=" + URLEncoder.encode(title, "UTF-8") + "&tr=udp://tracker.opentrackr.org:1337/announce&tr=udp://open.tracker.cl:1337/announce");
+                                        "magnet:?xt=urn:btih:" + hash + "&dn=" + URLEncoder.encode(title, "UTF-8") + EXTRA_TRACKERS);
                                 dedup.put(hash, item);
                             }
                         }
@@ -832,7 +873,7 @@ public class MainActivity extends Activity {
                     if (hash.isEmpty() || hash.matches("0+")) continue;
                     String title = r.optString("name", "Video");
                     JSONObject item = makeItem("apibay", title, r.optLong("size"), r.optInt("seeders"), r.optInt("leechers"),
-                            "magnet:?xt=urn:btih:" + hash + "&dn=" + URLEncoder.encode(title, "UTF-8") + "&tr=udp://tracker.opentrackr.org:1337/announce&tr=udp://open.tracker.cl:1337/announce");
+                            "magnet:?xt=urn:btih:" + hash + "&dn=" + URLEncoder.encode(title, "UTF-8") + EXTRA_TRACKERS);
                     if (!dedup.containsKey(hash)) dedup.put(hash, item);
                 }
             } catch (Exception ignored) { }
@@ -861,9 +902,10 @@ public class MainActivity extends Activity {
         if (all || "torrentio".equals(provider)) {
             try {
                 String cleaned = query.replaceAll("(?i)\\s+S\\d+E\\d+.*", "").trim();
-                String imdb = resolveImdbId(cleaned, query.matches("(?i).*\\bS\\d+E\\d+.*") ? "series" : "movie");
+                boolean isSeries = query.matches("(?i).*\\bS\\d+E\\d+.*");
+                String imdb = resolveImdbId(cleaned, isSeries ? "series" : "movie");
                 if (imdb != null) {
-                    String type = query.matches("(?i).*\\bS\\d+E\\d+.*") ? "series" : "movie";
+                    String type = isSeries ? "series" : "movie";
                     String raw = httpGet("https://torrentio.strem.fun/sort=seeders/stream/" + type + "/" + URLEncoder.encode(imdb, "UTF-8") + ".json");
                     JSONArray streams = new JSONObject(raw).optJSONArray("streams");
                     if (streams != null) {
@@ -875,7 +917,7 @@ public class MainActivity extends Activity {
                             int seeds = 0;
                             Matcher sm = Pattern.compile("👤\\s*(\\d+)").matcher(s.optString("title", ""));
                             if (sm.find()) seeds = Integer.parseInt(sm.group(1));
-                            String link = "magnet:?xt=urn:btih:" + hash + "&dn=" + URLEncoder.encode(title, "UTF-8") + "&tr=udp://tracker.opentrackr.org:1337/announce";
+                            String link = "magnet:?xt=urn:btih:" + hash + "&dn=" + URLEncoder.encode(title, "UTF-8") + EXTRA_TRACKERS;
                             if (!dedup.containsKey(hash)) dedup.put(hash, makeItem("Torrentio", title, 0, seeds, 0, link));
                         }
                     }
@@ -902,6 +944,11 @@ public class MainActivity extends Activity {
         String q = "Unknown";
         Matcher m = Pattern.compile("\\b(2160p|1080p|720p|480p|4k)\\b", Pattern.CASE_INSENSITIVE).matcher(title);
         if (m.find()) q = m.group(1).equalsIgnoreCase("4k") ? "2160p" : m.group(1).toLowerCase(Locale.US);
+        JSONArray langs = new JSONArray();
+        if (title.matches("(?i).*\\b(multi|dual)\\b.*")) langs.put("Multi");
+        if (title.matches("(?i).*\\b(rus|russian|ru)\\b.*")) langs.put("RU");
+        if (title.matches("(?i).*\\b(uzb|uzbek)\\b.*")) langs.put("UZ");
+        if (langs.length() == 0) langs.put("EN");
         return new JSONObject()
                 .put("providerLabel", prov)
                 .put("title", title)
@@ -909,6 +956,7 @@ public class MainActivity extends Activity {
                 .put("seeders", seeds)
                 .put("leechers", leech)
                 .put("quality", q)
+                .put("languages", langs)
                 .put("link", link);
     }
 

@@ -5,6 +5,7 @@
 
     <application
         android:label="StreamLite"
+        android:icon="@drawable/ic_launcher"
         android:allowBackup="false"
         android:usesCleartextTraffic="true"
         android:hardwareAccelerated="true"
