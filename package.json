@@ -1,14 +1,16 @@
 {
   "name": "streamlite",
   "productName": "StreamLite",
-  "version": "1.1.0",
-  "description": "Lightweight torrent streaming desktop player with Android remote",
+  "version": "1.2.0",
+  "description": "Lightweight Netflix-style torrent streaming desktop & Android player with captions",
   "main": "src/main/main.js",
   "author": "StreamLite",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win --publish never"
+    "dist": "electron-builder --win --publish never",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:linux": "electron-builder --linux deb --publish never"
   },
   "dependencies": {
     "ffmpeg-static": "^5.2.0",
@@ -21,12 +23,23 @@
   "build": {
     "appId": "com.streamlite.app",
     "productName": "StreamLite",
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US"
+    ],
     "directories": {
       "output": "dist"
     },
     "files": [
       "src/**/*",
-      "package.json"
+      "package.json",
+      "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme,LICENSE,LICENSE.txt}",
+      "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples,docs,.github}",
+      "!**/node_modules/**/*.map",
+      "!**/node_modules/**/*.ts",
+      "!**/node_modules/**/*.d.ts",
+      "!**/node_modules/.bin",
+      "!android/**"
     ],
     "asar": true,
     "asarUnpack": [
@@ -42,10 +55,33 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
+      "differentialPackage": false,
       "artifactName": "${productName}-Setup-${version}.${ext}"
     },
     "portable": {
       "artifactName": "${productName}-Portable-${version}.${ext}"
+    },
+    "linux": {
+      "target": [
+        "deb"
+      ],
+      "category": "AudioVideo;Video;Player;",
+      "maintainer": "StreamLite <thed700@users.noreply.github.com>",
+      "synopsis": "Lightweight torrent streaming desktop player",
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "deb": {
+      "compression": "xz",
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1"
+      ]
     }
   },
   "engines": {

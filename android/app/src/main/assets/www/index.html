@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' http://127.0.0.1:* blob:; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https: http://127.0.0.1:*">
+  <title>StreamLite</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M12 3l9 7.5V21h-6v-6H9v6H3V10.5L12 3z"/></symbol>
+    <symbol id="i-movie" viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm2 2v3h3V6H6zm5 0v3h2V6h-2zm4 0v3h3V6h-3zM6 11v7h12v-7H6z"/></symbol>
+    <symbol id="i-series" viewBox="0 0 24 24"><path d="M3 5h18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm0 2v10h18V7H3zm5 13h8v2H8v-2z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 1 0 4.7 13.3l4.7 4.7 1.4-1.4-4.7-4.7A7.5 7.5 0 0 0 10.5 3zm0 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10.6 13.4a1 1 0 0 1 0-1.4l3.5-3.5a3 3 0 1 1 4.2 4.2l-2.1 2.1a1 1 0 0 1-1.4-1.4l2.1-2.1a1 1 0 1 0-1.4-1.4l-3.5 3.5a1 1 0 0 1-1.4 0zm2.8-2.8a1 1 0 0 1 0 1.4l-3.5 3.5a3 3 0 1 1-4.2-4.2l2.1-2.1a1 1 0 1 1 1.4 1.4l-2.1 2.1a1 1 0 1 0 1.4 1.4l3.5-3.5a1 1 0 0 1 1.4 0z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M19.1 12.9c.1-.3.1-.6.1-.9s0-.6-.1-.9l2-1.6a.5.5 0 0 0 .1-.6l-1.9-3.3a.5.5 0 0 0-.6-.2l-2.4 1a7 7 0 0 0-1.5-.9l-.4-2.5a.5.5 0 0 0-.5-.4h-3.8a.5.5 0 0 0-.5.4l-.4 2.5a7 7 0 0 0-1.5.9l-2.4-1a.5.5 0 0 0-.6.2L2.7 8.9a.5.5 0 0 0 .1.6l2 1.6c-.1.3-.1.6-.1.9s0 .6.1.9l-2 1.6a.5.5 0 0 0-.1.6l1.9 3.3c.1.2.4.3.6.2l2.4-1c.5.4 1 .7 1.5.9l.4 2.5c0 .2.2.4.5.4h3.8c.3 0 .5-.2.5-.4l.4-2.5c.5-.2 1-.5 1.5-.9l2.4 1c.2.1.5 0 .6-.2l1.9-3.3a.5.5 0 0 0-.1-.6l-2-1.6zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></symbol>
+    <symbol id="i-rew" viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/><text x="12.2" y="16.2" font-size="7.5" font-weight="700" text-anchor="middle" font-family="Segoe UI, Roboto, sans-serif">10</text></symbol>
+    <symbol id="i-fwd" viewBox="0 0 24 24"><path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z"/><text x="11.8" y="16.2" font-size="7.5" font-weight="700" text-anchor="middle" font-family="Segoe UI, Roboto, sans-serif">10</text></symbol>
+    <symbol id="i-vol" viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9H3z"/><path d="M16 9l5 6m0-6l-5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-cc" viewBox="0 0 24 24"><path d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm3.5 4.5A2.5 2.5 0 0 0 5 12v0a2.5 2.5 0 0 0 2.5 2.5h1.5v-1.6H7.5a.9.9 0 0 1-.9-.9v0a.9.9 0 0 1 .9-.9H9V9.5H7.5zm7 0A2.5 2.5 0 0 0 12 12v0a2.5 2.5 0 0 0 2.5 2.5H16v-1.6h-1.5a.9.9 0 0 1-.9-.9v0a.9.9 0 0 1 .9-.9H16V9.5h-1.5z"/></symbol>
+    <symbol id="i-fs" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-fsx" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-stats" viewBox="0 0 24 24"><path d="M5 20V10m7 10V4m7 16v-7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 18h2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 3h7v7m0-7L10 14M5 5h5M5 5v14h14v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
+
+  <div id="browse" class="app-shell">
+    <aside class="rail-nav" aria-label="Navigation">
+      <div class="rail-logo" title="StreamLite">S</div>
+      <button class="nav-btn active" data-tab="home" title="Home" aria-label="Home"><svg class="i"><use href="#i-home"/></svg><span>Home</span></button>
+      <button class="nav-btn" data-tab="movies" title="Movies" aria-label="Movies"><svg class="i"><use href="#i-movie"/></svg><span>Movies</span></button>
+      <button class="nav-btn" data-tab="series" title="Series" aria-label="Series"><svg class="i"><use href="#i-series"/></svg><span>Series</span></button>
+      <button class="nav-btn" data-tab="search" title="Torrents & Link" aria-label="Search"><svg class="i"><use href="#i-link"/></svg><span>Torrents</span></button>
+      <div class="rail-spacer"></div>
+      <button id="phoneBtn" class="nav-btn hidden" title="Phone access" aria-label="Phone access"><svg class="i"><use href="#i-phone"/></svg><span>Phone</span></button>
+      <button id="changeServer" class="nav-btn hidden" title="Connect to PC" aria-label="Connect to PC"><svg class="i"><use href="#i-phone"/></svg><span>PC Mode</span></button>
+      <button id="settingsBtn" class="nav-btn" title="Settings" aria-label="Settings"><svg class="i"><use href="#i-settings"/></svg><span>Settings</span></button>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar-browse">
+        <div class="brand-mobile">StreamLite</div>
+        <form id="searchForm" class="search-pill" autocomplete="off">
+          <svg class="i search-ico"><use href="#i-search"/></svg>
+          <input id="q" type="search" placeholder="Search movies, series, anime or paste magnet/link..." aria-label="Search">
+          <select id="provider" aria-label="Source"></select>
+          <button class="primary" type="submit">Search</button>
+        </form>
+      </header>
+
+      <main id="contentScroll" class="content-scroll">
+        <!-- Home / Movies / Series Catalog View -->
+        <section id="tabDiscover" class="tab-panel">
+          <div id="heroBanner" class="hero hidden">
+            <div class="hero-scrim"></div>
+            <div class="hero-content">
+              <span class="hero-tag">FEATURED</span>
+              <h1 id="heroTitle" class="hero-title"></h1>
+              <p id="heroMeta" class="hero-meta"></p>
+              <p id="heroDesc" class="hero-desc"></p>
+              <div class="hero-actions">
+                <button id="heroPlayBtn" class="primary lg" type="button"><svg class="i"><use href="#i-play"/></svg>Watch Now</button>
+                <button id="heroInfoBtn" class="ghost lg" type="button">All Streams</button>
+              </div>
+            </div>
+          </div>
+          <div id="catalogRows" class="catalog-rows"></div>
+        </section>
+
+        <!-- Torrent Search & Paste Link View -->
+        <section id="tabSearch" class="tab-panel hidden">
+          <form id="linkForm" class="linkbar" autocomplete="off">
+            <input id="linkInput" type="text" spellcheck="false" placeholder="Paste magnet:? link, .torrent URL, or 40-char info-hash" aria-label="Stream link">
+            <button class="primary" type="submit">Play Link</button>
+          </form>
+
+          <div class="filters">
+            <div id="qualityChips" class="chips" role="group" aria-label="Quality"></div>
+            <label class="field">Min seeders
+              <select id="minSeeds">
+                <option value="0">Any</option>
+                <option value="1" selected>1+</option>
+                <option value="5">5+</option>
+                <option value="20">20+</option>
+              </select>
+            </label>
+            <label class="field">Sort
+              <select id="sort">
+                <option value="seeders">Seeders</option>
+                <option value="size">Size</option>
+                <option value="quality">Quality</option>
+              </select>
+            </label>
+          </div>
+
+          <p id="notice" class="notice">Search for any movie, series, anime, or paste a magnet link above.</p>
+          <ul id="results" class="results"></ul>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Player View -->
+  <div id="player" class="view hidden">
+    <div id="stage" class="stage">
+      <video id="video" playsinline crossorigin="anonymous"></video>
+      <div id="subOverlay" class="sub-overlay size-m bg-soft hidden"></div>
+      <div id="bigPlay" class="bigplay hidden"><svg class="i"><use href="#i-play"/></svg></div>
+
+      <div id="overlay" class="overlay">
+        <div id="spinner" class="spinner"></div>
+        <p id="overlayText">Connecting to peers…</p>
+        <p id="overlayDetail" class="detail"></p>
+      </div>
+
+      <div id="statsBox" class="stats hidden"></div>
+
+      <div id="topbar" class="topbar">
+        <button id="back" class="pill" type="button"><svg class="i"><use href="#i-back"/></svg>Back</button>
+        <span id="nowTitle" class="now"></span>
+        <span id="modeBadge" class="badge hidden"></span>
+        <button id="vlcBtn" class="pill hidden" type="button" title="Open in VLC / External Player"><svg class="i"><use href="#i-ext"/></svg>VLC</button>
+      </div>
+
+      <!-- Captions Popover -->
+      <div id="ccMenu" class="cc-menu hidden" role="dialog" aria-label="Captions & Subtitles">
+        <div class="cc-head">
+          <strong>Subtitles &amp; Captions</strong>
+          <button id="ccClose" class="ghost sm" type="button">Done</button>
+        </div>
+        <div id="ccTracks" class="cc-tracks"></div>
+        <div class="cc-actions">
+          <button id="ccOnlineBtn" class="ghost sm" type="button">Search Online</button>
+          <label class="ghost sm file-btn">Load .srt/.vtt<input id="ccFile" type="file" accept=".srt,.vtt" hidden></label>
+        </div>
+        <div id="ccOnlineList" class="cc-online hidden"></div>
+        <div class="cc-row">
+          <span>Sync</span>
+          <div class="cc-grp">
+            <button id="ccSyncMinus" class="ghost sm" type="button">-0.5s</button>
+            <span id="ccSyncVal" class="cc-val">0.0s</span>
+            <button id="ccSyncPlus" class="ghost sm" type="button">+0.5s</button>
+          </div>
+        </div>
+        <div class="cc-row">
+          <span>Size</span>
+          <div class="cc-grp">
+            <button class="ghost sm cc-sz" data-sz="s" type="button">S</button>
+            <button class="ghost sm cc-sz active" data-sz="m" type="button">M</button>
+            <button class="ghost sm cc-sz" data-sz="l" type="button">L</button>
+          </div>
+        </div>
+        <div class="cc-row">
+          <span>Bg</span>
+          <div class="cc-grp">
+            <button class="ghost sm cc-bg" data-bg="none" type="button">None</button>
+            <button class="ghost sm cc-bg active" data-bg="soft" type="button">Soft</button>
+            <button class="ghost sm cc-bg" data-bg="box" type="button">Box</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="controls" class="controls">
+        <div id="timeline" class="timeline">
+          <div class="rail"></div>
+          <div id="bufBar" class="buf"></div>
+          <div id="playedBar" class="played"></div>
+          <div id="tip" class="tip hidden">0:00</div>
+          <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+        </div>
+        <div class="row">
+          <button id="play" class="icon" type="button" title="Play / pause (Space)" aria-label="Play"><svg class="i"><use href="#i-play"/></svg></button>
+          <button id="rew" class="icon" type="button" title="Back 10 s (←)" aria-label="Back 10 seconds"><svg class="i"><use href="#i-rew"/></svg></button>
+          <button id="fwd" class="icon" type="button" title="Forward 10 s (→)" aria-label="Forward 10 seconds"><svg class="i"><use href="#i-fwd"/></svg></button>
+          <span id="time" class="time">0:00 / --:--</span>
+          <span class="spacer"></span>
+          <select id="audioSel" class="hidden" aria-label="Audio track" title="Audio track"></select>
+          <button id="ccBtn" class="icon" type="button" title="Subtitles / Captions (C)" aria-label="Captions"><svg class="i"><use href="#i-cc"/></svg></button>
+          <button id="mute" class="icon" type="button" title="Mute (M)" aria-label="Mute"><svg class="i"><use href="#i-vol"/></svg></button>
+          <input id="vol" type="range" min="0" max="1" step="0.02" value="1" aria-label="Volume">
+          <select id="speed" aria-label="Playback speed">
+            <option value="0.5">0.5x</option>
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2x</option>
+          </select>
+          <button id="dl" class="icon" type="button" title="Download this video" aria-label="Download"><svg class="i"><use href="#i-dl"/></svg></button>
+          <button id="statsToggle" class="icon" type="button" title="Stats" aria-label="Stats"><svg class="i"><use href="#i-stats"/></svg></button>
+          <button id="fs" class="icon" type="button" title="Fullscreen (F)" aria-label="Fullscreen"><svg class="i"><use href="#i-fs"/></svg></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Movie / Series Detail & Streams Dialog -->
+  <dialog id="detailDlg" class="dlg detail-dlg">
+    <div class="detail-head">
+      <img id="detailPoster" class="detail-poster" alt="">
+      <div class="detail-info">
+        <h2 id="detailTitle"></h2>
+        <p id="detailMeta" class="muted small"></p>
+        <p id="detailDesc" class="detail-desc"></p>
+        <div id="episodeBar" class="episode-bar hidden">
+          <label>Season <input id="epSeason" type="number" min="1" value="1"></label>
+          <label>Episode <input id="epNum" type="number" min="1" value="1"></label>
+          <button id="epFetch" class="primary sm" type="button">Find Episode</button>
+        </div>
+      </div>
+      <button id="detailClose" class="ghost sm" type="button">✕</button>
+    </div>
+    <p id="detailStatus" class="muted small"></p>
+    <ul id="detailStreams" class="detail-streams"></ul>
+  </dialog>
+
+  <!-- Settings Dialog -->
+  <dialog id="settingsDlg" class="dlg">
+    <h2>Playback &amp; Performance Settings</h2>
+    <p class="muted">Choose your hardware encoder for non-MP4 videos (HEVC/MKV/AVI). Auto tries GPU first, then CPU.</p>
+    <label class="field settings-field">Video Encoder
+      <select id="hw">
+        <option value="auto">Auto (GPU, then CPU)</option>
+        <option value="cpu">CPU only (Low-end fallback)</option>
+        <option value="qsv">Intel QuickSync</option>
+        <option value="nvenc">NVIDIA NVENC</option>
+        <option value="amf">AMD AMF</option>
+      </select>
+    </label>
+    <div class="dlgbtns"><button id="settingsClose" class="primary" type="button">Done</button></div>
+  </dialog>
+
+  <!-- Phone Access Dialog -->
+  <dialog id="phoneDlg" class="dlg">
+    <h2>Phone access</h2>
+    <p class="muted">Watch on your phone or tablet using this PC's connection, or stream directly on Android.</p>
+    <label class="switch"><input id="remoteOn" type="checkbox"> Allow devices on my network</label>
+    <div id="remoteBody" class="hidden">
+      <p class="muted">Open this link on the phone (same Wi-Fi), or paste it into StreamLite Android (PC Mode):</p>
+      <div id="remoteLinks"></div>
+    </div>
+    <p id="remoteErr" class="err hidden"></p>
+    <div class="dlgbtns"><button id="phoneClose" class="primary" type="button">Done</button></div>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="web-api.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

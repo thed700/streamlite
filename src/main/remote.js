@@ -1,11 +1,10 @@
 'use strict';
-// Optional "phone access": serves the player UI and the API over the local network,
-// protected by a secret token, so a phone (browser or the Android app) can use this PC's engine.
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { searchOnline, fetchSubtitleVtt } = require('./subtitles');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -21,7 +20,7 @@ class Remote {
     this.rendererDir = rendererDir;
     this.configPath = configPath;
     this.server = null;
-    this.clients = new Set(); // server-sent-event connections
+    this.clients = new Set();
     this.cfg = { enabled: false, port: 8765, token: '' };
     try {
       Object.assign(this.cfg, JSON.parse(fs.readFileSync(configPath, 'utf8')));
@@ -113,16 +112,24 @@ class Remote {
     });
   }
 
-  // The engine hands out loopback URLs; remote clients need paths on this server instead.
   _rewrite(data) {
     const p = (u) => { if (!u) return u; const x = new URL(u); return x.pathname + x.search; };
-    return { ...data, directUrl: p(data.directUrl), streamUrl: p(data.streamUrl), downloadUrl: p(data.downloadUrl) };
+    const subtitles = Array.isArray(data.subtitles)
+      ? data.subtitles.map((s) => ({ ...s, url: p(s.url) }))
+      : [];
+    return {
+      ...data,
+      directUrl: p(data.directUrl),
+      fileUrl: p(data.fileUrl),
+      streamUrl: p(data.streamUrl),
+      downloadUrl: p(data.downloadUrl),
+      subtitles
+    };
   }
 
   async _handle(req, res) {
     const url = new URL(req.url, 'http://x');
 
-    // First visit with ?t=TOKEN: remember it in a cookie and strip it from the address bar.
     const t = url.searchParams.get('t');
     if (t !== null) {
       const ok = t.length === this.cfg.token.length && crypto.timingSafeEqual(Buffer.from(t), Buffer.from(this.cfg.token));
@@ -142,6 +149,7 @@ class Remote {
 
     try {
       if (/^\/(file|stream|download)\/\d+$/.test(url.pathname)) return this.engine.route(req, res);
+      if (/^\/subtitle\/\d+\/[a-zA-Z0-9_]+$/.test(url.pathname)) return this.engine.route(req, res);
 
       if (url.pathname === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
@@ -153,7 +161,6 @@ class Remote {
 
       if (url.pathname.startsWith('/api/')) return await this._api(req, res, url.pathname);
 
-      // Static player files (fixed allow-list, no path traversal).
       const name = url.pathname === '/' ? 'index.html' : path.basename(url.pathname);
       const file = path.join(this.rendererDir, name);
       if (!MIME[path.extname(name)] || !fs.existsSync(file)) {
@@ -162,7 +169,7 @@ class Remote {
       }
       res.writeHead(200, { 'Content-Type': MIME[path.extname(name)], 'Cache-Control': 'no-cache' });
       fs.createReadStream(file).pipe(res);
-    } catch (err) {
+    } catch {
       if (!res.headersSent) res.writeHead(500);
       res.end();
     }
@@ -178,7 +185,7 @@ class Remote {
       if (req.method !== 'POST') return reply({ ok: false, error: 'Not found' }, 404);
       const body = await this._readJson(req);
       if (pathname === '/api/search') {
-        return reply({ ok: true, data: await this.providers.search(String(body.provider || ''), String(body.query || '')) });
+        return reply({ ok: true, data: await this.providers.search(String(body.provider || 'all'), String(body.query || '')) });
       }
       if (pathname === '/api/start') {
         const data = await this.engine.start({ source: body.source, hw: body.hw || 'auto' });
@@ -187,6 +194,12 @@ class Remote {
       if (pathname === '/api/stop') {
         await this.engine.stop();
         return reply({ ok: true, data: null });
+      }
+      if (pathname === '/api/subtitles/search') {
+        return reply({ ok: true, data: await searchOnline(String(body.query || '')) });
+      }
+      if (pathname === '/api/subtitles/fetch') {
+        return reply({ ok: true, data: await fetchSubtitleVtt(String(body.url || '')) });
       }
       return reply({ ok: false, error: 'Not found' }, 404);
     } catch (err) {

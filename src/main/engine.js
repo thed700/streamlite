@@ -4,26 +4,30 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { pipeline } = require('stream');
-const { probe, serveTranscode } = require('./ffmpeg');
+const { probe, serveTranscode, extractSubtitleVtt } = require('./ffmpeg');
+const { srtToVtt } = require('./subtitles');
 
-const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mkv', '.webm', '.mov', '.avi', '.ts', '.wmv', '.flv', '.mpg', '.mpeg']);
+const VIDEO_EXT = new Set([
+  '.mp4', '.m4v', '.mkv', '.webm', '.mov', '.avi', '.ts', '.m2ts', '.wmv', '.flv', '.mpg', '.mpeg', '.ogv', '.3gp'
+]);
+const SUB_EXT = new Set(['.srt', '.vtt', '.ass', '.ssa']);
 const MIME = {
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm',
   '.mkv': 'video/x-matroska', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo'
 };
 const CACHE_DIR = path.join(os.tmpdir(), 'streamlite-cache');
-const HEAD_BYTES = 4 * 1024 * 1024; // start of file: container header, first frames
-const TAIL_BYTES = 3 * 1024 * 1024; // end of file: moov atom / cues index
+const HEAD_BYTES = 4 * 1024 * 1024;
+const TAIL_BYTES = 3 * 1024 * 1024;
 
 const rmCache = () =>
   fs.promises.rm(CACHE_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Can the browser play this exactly as stored, without ffmpeg?
 function canPlayDirect(ext, info) {
   if (!info) return ext === '.mp4' || ext === '.m4v' || ext === '.webm';
-  const { video, audio, tenBit } = info;
+  const { video, audio, tenBit, audioTracks } = info;
   if (!video || tenBit) return false;
+  if (audioTracks && audioTracks.length > 1) return false; // allow switching tracks via ffmpeg when multiple exist
   if (ext === '.mp4' || ext === '.m4v') {
     return (video === 'h264' || video === 'av1') && (!audio || audio === 'aac' || audio === 'mp3');
   }
@@ -33,7 +37,6 @@ function canPlayDirect(ext, info) {
   return false;
 }
 
-// Plan for the ffmpeg endpoint: copy whatever is already browser-safe, convert the rest.
 function buildPlan(info) {
   if (!info) return { video: 'x264', audio: 'aac' };
   return {
@@ -48,6 +51,17 @@ function planLabel(plan, hw) {
   return `Transcode (${hw === 'cpu' ? 'CPU' : 'GPU if available'})${audio}`;
 }
 
+function readTorrentFileText(file) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    const s = file.createReadStream();
+    const timer = setTimeout(() => { s.destroy(); reject(new Error('Subtitle read timeout')); }, 20000);
+    s.on('data', (c) => chunks.push(c));
+    s.on('end', () => { clearTimeout(timer); resolve(Buffer.concat(chunks).toString('utf8')); });
+    s.on('error', (e) => { clearTimeout(timer); reject(e); });
+  });
+}
+
 class Engine {
   constructor({ onStats, onStatus }) {
     this.onStats = onStats || (() => {});
@@ -59,13 +73,13 @@ class Engine {
     this.server = null;
     this.port = 0;
     this.timer = null;
-    this.probeCtl = null; // aborts a running probe when the session is cancelled
-    this._td = Promise.resolve(); // serializes teardowns so stop()/start() can't wipe each other's cache
+    this.probeCtrl = null;
+    this._td = Promise.resolve();
   }
 
   async init() {
     const { default: WebTorrent } = await import('webtorrent');
-    this.client = new WebTorrent({ utp: false, maxConns: 80 });
+    this.client = new WebTorrent({ utp: false, maxConns: 55 });
     this.client.on('error', (err) => console.error('[webtorrent]', err.message));
 
     await rmCache();
@@ -96,7 +110,7 @@ class Engine {
     if (id !== this.session) throw new Error('Cancelled');
 
     try {
-      this._status('Finding peers…');
+      this._status('Finding peers...');
       const torrent = await this._addTorrent(source);
       if (id !== this.session) throw new Error('Cancelled');
 
@@ -105,38 +119,60 @@ class Engine {
       const file = videos.reduce((a, b) => (b.length > a.length ? b : a));
       const ext = path.extname(file.name).toLowerCase();
 
-      // Download only this file, and pull its first and last pieces first so
-      // players can read the container header / moov atom immediately.
-      torrent.files.forEach((f) => (f === file ? f.select() : f.deselect()));
+      const subFiles = torrent.files.filter((f) => SUB_EXT.has(path.extname(f.name).toLowerCase()));
+      torrent.files.forEach((f) => {
+        if (f === file || subFiles.includes(f)) f.select();
+        else f.deselect();
+      });
+
       const pl = torrent.pieceLength;
       const first = Math.floor(file.offset / pl);
       const last = Math.floor((file.offset + file.length - 1) / pl);
       torrent.critical(first, Math.min(last, first + Math.ceil(HEAD_BYTES / pl) - 1));
       torrent.critical(Math.max(first, last - Math.ceil(TAIL_BYTES / pl) + 1), last);
 
-      this.active = { id, torrent, file, ext, hw, plan: null };
       const fileUrl = `http://127.0.0.1:${this.port}/file/${id}`;
+      this.active = { id, torrent, file, ext, hw, plan: null, fileUrl, subFiles, embeddedSubs: [] };
 
-      this._status('Reading the start of the video…');
+      this._status('Reading video & subtitle tracks...');
       const ctl = new AbortController();
-      this.probeCtl = ctl;
-      const info = await probe(fileUrl, 60000, ctl.signal);
-      if (this.probeCtl === ctl) this.probeCtl = null;
+      this.probeCtrl = ctl;
+      const info = await probe(fileUrl, 45000, ctl.signal);
+      if (this.probeCtrl === ctl) this.probeCtrl = null;
       if (id !== this.session) throw new Error('Cancelled');
 
       if (info && !info.video) throw new Error('This file has no video track.');
       const direct = canPlayDirect(ext, info);
       const plan = buildPlan(info);
-      Object.assign(this.active, { plan, fileUrl });
+      const embeddedSubs = info ? info.subtitleTracks : [];
+      Object.assign(this.active, { plan, embeddedSubs });
+
+      const torrentSubs = subFiles.map((sf, idx) => ({
+        id: `tor_${idx}`,
+        lang: 'EXT',
+        label: path.basename(sf.name),
+        source: 'torrent',
+        url: `http://127.0.0.1:${this.port}/subtitle/${id}/tor_${idx}`
+      }));
+      const embSubs = embeddedSubs.map((s) => ({
+        id: s.id,
+        lang: s.lang,
+        label: s.label,
+        source: 'embedded',
+        url: `http://127.0.0.1:${this.port}/subtitle/${id}/${s.id}`
+      }));
 
       return {
         name: file.name,
         size: file.length,
         duration: info ? info.duration : 0,
         directUrl: direct ? fileUrl : null,
+        fileUrl,
         streamUrl: `http://127.0.0.1:${this.port}/stream/${id}`,
         downloadUrl: `http://127.0.0.1:${this.port}/download/${id}`,
-        modeLabel: direct ? 'Direct play, no re-encoding' : planLabel(plan, hw)
+        modeLabel: direct ? 'Direct play, no re-encoding' : planLabel(plan, hw),
+        audioTracks: info ? info.audioTracks : [],
+        subtitles: [...torrentSubs, ...embSubs]
       };
     } catch (err) {
       if (id === this.session) await this._teardown();
@@ -154,8 +190,6 @@ class Engine {
         clearTimeout(timer);
         reject(err);
       };
-      // deselect: true => start with nothing selected; start() then selects only the video file.
-      // Without it webtorrent queues the whole torrent and file.deselect() cannot undo that.
       const t = this.client.add(source, { path: CACHE_DIR, deselect: true });
       this.torrent = t;
       timer = setTimeout(
@@ -180,7 +214,7 @@ class Engine {
 
   _teardown() {
     this.active = null;
-    if (this.probeCtl) { this.probeCtl.abort(); this.probeCtl = null; }
+    if (this.probeCtrl) { this.probeCtrl.abort(); this.probeCtrl = null; }
     const t = this.torrent;
     this.torrent = null;
     const run = async () => {
@@ -192,7 +226,6 @@ class Engine {
           sleep(3000)
         ]);
       }
-      // A newer torrent may have started while we waited; never delete its files.
       if (this.torrent) return;
       await rmCache();
       await fs.promises.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
@@ -214,31 +247,34 @@ class Engine {
 
   _emitStats() {
     const a = this.active;
-    const t = a ? a.torrent : this.torrent; // before the torrent is ready there is no active file yet
+    const t = a ? a.torrent : this.torrent;
     if (!t) return;
     this.onStats({
       downSpeed: t.downloadSpeed,
       upSpeed: t.uploadSpeed,
       peers: t.numPeers,
-      // Only one file is selected, so report that file, not the whole torrent.
       progress: a ? a.file.progress : 0,
       downloaded: a ? a.file.downloaded : t.downloaded
     });
   }
 
   _handle(req, res) {
-    // Only our own player may talk to this server (blocks DNS-rebinding from web pages).
-    if (req.headers.host !== `127.0.0.1:${this.port}`) {
+    // Allow local player + local VLC/mpv on loopback
+    const host = req.headers.host || '';
+    if (!host.startsWith('127.0.0.1:') && !host.startsWith('localhost:')) {
       res.writeHead(403);
       return res.end();
     }
     return this.route(req, res);
   }
 
-  // Serves /file/:id (range), /download/:id (attachment) and /stream/:id (ffmpeg).
-  // Called by the loopback server above and by the authenticated remote server.
   route(req, res) {
     const url = new URL(req.url, 'http://127.0.0.1');
+    const subM = /^\/subtitle\/(\d+)\/([a-zA-Z0-9_]+)$/.exec(url.pathname);
+    if (subM && this.active && String(this.active.id) === subM[1]) {
+      return this._serveSubtitle(res, subM[2]);
+    }
+
     const m = /^\/(file|stream|download)\/(\d+)$/.exec(url.pathname);
     if (!m || !this.active || String(this.active.id) !== m[2]) {
       res.writeHead(404);
@@ -248,15 +284,41 @@ class Engine {
     if (m[1] === 'download') return this._serveFile(req, res, true);
 
     const start = Math.max(0, parseFloat(url.searchParams.get('start')) || 0);
+    const audioIndex = Math.max(0, parseInt(url.searchParams.get('a'), 10) || 0);
     return serveTranscode(res, {
       input: this.active.fileUrl,
       start,
       plan: this.active.plan,
-      hw: this.active.hw
+      hw: this.active.hw,
+      audioIndex
     });
   }
 
-  // HTTP Range server over the torrent: 206 Partial Content, byte-accurate seeking.
+  async _serveSubtitle(res, subId) {
+    try {
+      let vtt = '';
+      if (subId.startsWith('tor_')) {
+        const idx = Number(subId.slice(4));
+        const sf = this.active.subFiles[idx];
+        if (!sf) { res.writeHead(404); return res.end(); }
+        const ext = path.extname(sf.name).toLowerCase();
+        const raw = await readTorrentFileText(sf);
+        vtt = ext === '.vtt' ? raw : srtToVtt(raw);
+      } else if (subId.startsWith('emb_')) {
+        const streamIndex = Number(subId.slice(4));
+        vtt = await extractSubtitleVtt(this.active.fileUrl, streamIndex);
+      } else {
+        res.writeHead(404);
+        return res.end();
+      }
+      res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(vtt);
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end(err.message || 'Subtitle error');
+    }
+  }
+
   _serveFile(req, res, download) {
     const { file, ext } = this.active;
     const total = file.length;

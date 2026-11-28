@@ -19,14 +19,14 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install dependencies (also downloads the bundled ffmpeg)
+      - name: Install dependencies
         shell: pwsh
         run: |
           if (Test-Path package-lock.json) { npm ci --no-audit --no-fund } else { npm install --no-audit --no-fund }
 
       - name: Build Windows installer and portable exe
         shell: pwsh
-        run: npm run dist
+        run: npm run dist:win
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
@@ -34,6 +34,28 @@ jobs:
         with:
           name: StreamLite-windows
           path: dist/*.exe
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+
+      - name: Build Linux .deb package
+        run: npm run dist:linux
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamLite-linux
+          path: dist/*.deb
           if-no-files-found: error
 
   android:
@@ -50,20 +72,20 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build the Android app (debug-signed APK, installable directly)
+      - name: Build the Android app (standalone + remote APK)
         run: gradle -p android assembleDebug --no-daemon --stacktrace
 
       - name: Name the APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk StreamLite-Remote-Android.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk StreamLite-Android.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: StreamLite-android
-          path: StreamLite-Remote-Android.apk
+          path: StreamLite-Android.apk
           if-no-files-found: error
 
   release:
-    needs: [windows, android]
+    needs: [windows, linux, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

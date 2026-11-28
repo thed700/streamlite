@@ -1,9 +1,12 @@
 'use strict';
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
+const fs = require('fs');
+const { spawn } = require('child_process');
 const { Engine } = require('./engine');
 const { Remote } = require('./remote');
 const providers = require('./providers');
+const { searchOnline, fetchSubtitleVtt } = require('./subtitles');
 
 let win = null;
 let engine = null;
@@ -22,13 +25,47 @@ const wrap = (fn) => async (_event, ...args) => {
   }
 };
 
+async function launchExternalPlayer(streamUrl) {
+  if (typeof streamUrl !== 'string' || !streamUrl.startsWith(`http://127.0.0.1:${engine.port}/`)) {
+    throw new Error('Invalid local stream URL.');
+  }
+  const candidates = process.platform === 'win32'
+    ? [
+        'C:\\Program Files\\VideoLAN\\VLC\\vlc.exe',
+        'C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe',
+        'vlc',
+        'mpv'
+      ]
+    : ['vlc', 'mpv', 'celluloid', 'totem'];
+
+  for (const bin of candidates) {
+    if (bin.includes('\\') && !fs.existsSync(bin)) continue;
+    try {
+      await new Promise((resolve, reject) => {
+        const child = spawn(bin, [streamUrl], { detached: true, stdio: 'ignore', windowsHide: false });
+        child.once('error', reject);
+        child.once('spawn', () => {
+          child.unref();
+          resolve();
+        });
+      });
+      return { launched: path.basename(bin) };
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  await shell.openExternal(streamUrl);
+  return { launched: 'system' };
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1280,
-    height: 780,
-    minWidth: 900,
-    minHeight: 600,
-    backgroundColor: '#0b0e14',
+    height: 800,
+    minWidth: 880,
+    minHeight: 580,
+    show: false,
+    backgroundColor: '#0c0c10',
     autoHideMenuBar: true,
     title: 'StreamLite',
     webPreferences: {
@@ -40,15 +77,14 @@ function createWindow() {
     }
   });
   win.setMenuBarVisibility(false);
+  win.once('ready-to-show', () => win.show());
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  // Dropping a file on the window must not navigate away from the app.
   win.webContents.on('will-navigate', (e) => e.preventDefault());
 
-  // Downloads: Electron shows the "Save as" dialog; we report progress to the page.
   win.webContents.session.on('will-download', (_e, item) => {
     const name = item.getFilename();
     send('download', { state: 'started', name });
@@ -94,10 +130,12 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('search', wrap((id, query) => providers.search(id, String(query || ''))));
     ipcMain.handle('stream:start', wrap((opts) => engine.start(opts || {})));
     ipcMain.handle('stream:stop', wrap(() => engine.stop()));
+    ipcMain.handle('subtitles:search', wrap((query) => searchOnline(query)));
+    ipcMain.handle('subtitles:fetch', wrap((url) => fetchSubtitleVtt(url)));
+    ipcMain.handle('player:vlc', wrap((url) => launchExternalPlayer(url)));
     ipcMain.handle('remote:info', wrap(() => remote.info()));
     ipcMain.handle('remote:set', wrap((on) => remote.setEnabled(!!on)));
     ipcMain.handle('download:start', wrap((url) => {
-      // Only our own loopback download endpoint may be fetched.
       if (typeof url !== 'string' || !url.startsWith(`http://127.0.0.1:${engine.port}/download/`)) {
         throw new Error('Invalid download link.');
       }
@@ -110,7 +148,6 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('window-all-closed', () => app.quit());
 
-  // Remove the torrent and wipe the temp cache before the process exits.
   app.on('before-quit', (event) => {
     if (quitting || !engine) return;
     event.preventDefault();

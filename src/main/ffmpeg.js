@@ -5,18 +5,41 @@ let FFMPEG = require('ffmpeg-static') || 'ffmpeg';
 // Packaged builds keep the binary outside the asar archive.
 FFMPEG = FFMPEG.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 
+const TEXT_SUB_CODECS = new Set(['subrip', 'srt', 'ass', 'ssa', 'mov_text', 'webvtt', 'text']);
+
 function parseProbe(text) {
   let video = null;
   let audio = null;
   let tenBit = false;
+  const audioTracks = [];
+  const subtitleTracks = [];
 
   for (const line of text.split(/\r?\n/)) {
     let m;
-    if (!video && !/attached pic/i.test(line) && (m = /Stream #\S+.*?: Video: (\w+)(.*)$/.exec(line))) {
-      video = m[1].toLowerCase();
-      tenBit = /p10|10le|10be/.test(m[2]);
-    } else if (!audio && (m = /Stream #\S+.*?: Audio: (\w+)/.exec(line))) {
-      audio = m[1].toLowerCase();
+    if (!video && !/attached pic/i.test(line) && (m = /Stream #0:(\d+)(?:\(([^)]+)\))?.*?: Video: (\w+)(.*)$/.exec(line))) {
+      video = m[3].toLowerCase();
+      tenBit = /p10|10le|10be/.test(m[4]);
+    } else if ((m = /Stream #0:(\d+)(?:\(([^)]+)\))?.*?: Audio: (\w+)(.*)$/.exec(line))) {
+      const codec = m[3].toLowerCase();
+      if (!audio) audio = codec;
+      audioTracks.push({
+        index: audioTracks.length,
+        streamIndex: Number(m[1]),
+        lang: (m[2] || 'und').toUpperCase(),
+        codec
+      });
+    } else if ((m = /Stream #0:(\d+)(?:\(([^)]+)\))?.*?: Subtitle: (\w+)(.*)$/.exec(line))) {
+      const codec = m[3].toLowerCase();
+      if (TEXT_SUB_CODECS.has(codec)) {
+        subtitleTracks.push({
+          id: `emb_${m[1]}`,
+          streamIndex: Number(m[1]),
+          lang: (m[2] || 'und').toUpperCase(),
+          label: `Embedded ${(m[2] || 'Track ' + (subtitleTracks.length + 1)).toUpperCase()} (${codec})`,
+          codec,
+          source: 'embedded'
+        });
+      }
     }
   }
 
@@ -24,22 +47,26 @@ function parseProbe(text) {
   const duration = d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + parseFloat(d[3]) : 0;
 
   if (!video && !audio) return null;
-  return { video, audio, tenBit, duration };
+  return { video, audio, tenBit, duration, audioTracks, subtitleTracks };
 }
 
 // Reads container/codec info by letting ffmpeg open the stream (no ffprobe binary needed).
-function probe(url, timeoutMs = 60000, signal = null) {
+function probe(url, timeoutMs = 45000, signal = null) {
   return new Promise((resolve) => {
     if (signal && signal.aborted) return resolve(null);
     let err = '';
     let child;
     try {
-      child = spawn(FFMPEG, ['-hide_banner', '-nostdin', '-i', url], { windowsHide: true });
+      child = spawn(FFMPEG, [
+        '-hide_banner', '-nostdin',
+        '-probesize', '8M',
+        '-analyzeduration', '8M',
+        '-i', url
+      ], { windowsHide: true });
     } catch {
       return resolve(null);
     }
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
-    // Cancelled (Back pressed / new stream started): stop ffmpeg now instead of waiting for the timeout.
     if (signal) signal.addEventListener('abort', () => child.kill('SIGKILL'), { once: true });
     child.stderr.on('data', (d) => { err += d; });
     child.on('error', () => { clearTimeout(timer); resolve(null); });
@@ -53,7 +80,7 @@ function encoderOrder(hw) {
   const map = { qsv: 'h264_qsv', nvenc: 'h264_nvenc', amf: 'h264_amf' };
   if (hw === 'cpu') return ['libx264'];
   if (map[hw]) return [map[hw], 'libx264'];
-  return ['h264_qsv', 'h264_nvenc', 'h264_amf', 'libx264']; // auto: try GPUs, fall back to CPU
+  return ['h264_qsv', 'h264_nvenc', 'h264_amf', 'libx264'];
 }
 
 function videoArgs(enc) {
@@ -71,17 +98,25 @@ function videoArgs(enc) {
   }
 }
 
-function buildArgs({ input, start, plan, encoder }) {
-  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-fflags', '+genpts'];
+function buildArgs({ input, start, plan, encoder, audioIndex = 0 }) {
+  const args = [
+    '-hide_banner', '-loglevel', 'error', '-nostdin',
+    '-probesize', '10M', '-analyzeduration', '10M',
+    '-fflags', '+genpts+discardcorrupt'
+  ];
   if (start > 0) args.push('-ss', String(start));
-  args.push('-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn');
+  args.push('-i', input, '-map', '0:v:0', '-map', `0:a:${audioIndex}?`, '-sn', '-dn');
   args.push(...videoArgs(plan.video === 'copy' ? 'copy' : encoder));
-  if (plan.audio === 'copy') args.push('-c:a', 'copy');
-  else if (plan.audio === 'aac') args.push('-c:a', 'aac', '-b:a', '160k', '-ac', '2');
-  else args.push('-an');
+  if (plan.audio === 'copy') {
+    args.push('-c:a', 'copy');
+  } else if (plan.audio === 'aac') {
+    args.push('-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-af', 'aresample=async=1:first_pts=0');
+  } else {
+    args.push('-an');
+  }
   args.push(
     '-avoid_negative_ts', 'make_zero',
-    '-max_muxing_queue_size', '1024',
+    '-max_muxing_queue_size', '2048',
     '-f', 'mp4',
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
     'pipe:1'
@@ -91,7 +126,7 @@ function buildArgs({ input, start, plan, encoder }) {
 
 // Streams a fragmented MP4 into the HTTP response. Tries each encoder in turn
 // if one fails before producing output (e.g. no GPU present).
-function serveTranscode(res, { input, start, plan, hw }) {
+function serveTranscode(res, { input, start, plan, hw, audioIndex = 0 }) {
   const encoders = plan.video === 'copy' ? ['copy'] : encoderOrder(hw);
   let index = 0;
   let child = null;
@@ -104,7 +139,7 @@ function serveTranscode(res, { input, start, plan, hw }) {
   });
 
   const attempt = () => {
-    child = spawn(FFMPEG, buildArgs({ input, start, plan, encoder: encoders[index] }), {
+    child = spawn(FFMPEG, buildArgs({ input, start, plan, encoder: encoders[index], audioIndex }), {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     });
@@ -130,4 +165,28 @@ function serveTranscode(res, { input, start, plan, hw }) {
   attempt();
 }
 
-module.exports = { probe, serveTranscode, parseProbe };
+function extractSubtitleVtt(input, streamIndex) {
+  return new Promise((resolve, reject) => {
+    let out = '';
+    let err = '';
+    const child = spawn(FFMPEG, [
+      '-hide_banner', '-loglevel', 'error', '-nostdin',
+      '-i', input,
+      '-map', `0:${streamIndex}`,
+      '-f', 'webvtt',
+      'pipe:1'
+    ], { windowsHide: true });
+
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('Subtitle extraction timed out')); }, 45000);
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (out.trim()) resolve(out);
+      else reject(new Error(err.trim() || `ffmpeg exited ${code}`));
+    });
+  });
+}
+
+module.exports = { probe, serveTranscode, parseProbe, extractSubtitleVtt };

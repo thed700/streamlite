@@ -21,21 +21,184 @@ const fmtTime = (s) => {
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
 };
 
-/* ---------- Browse ---------- */
+/* ---------- Navigation & Settings ---------- */
+let currentTab = 'home';
+function switchTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll('.nav-btn[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  const isSearch = tab === 'search';
+  $('#tabDiscover').classList.toggle('hidden', isSearch);
+  $('#tabSearch').classList.toggle('hidden', !isSearch);
+  if (!isSearch) renderCatalogView();
+}
+document.querySelectorAll('.nav-btn[data-tab]').forEach((b) => {
+  b.addEventListener('click', () => switchTab(b.dataset.tab));
+});
+
+const hwSel = $('#hw');
+hwSel.value = localStorage.getItem('hw') || 'auto';
+hwSel.addEventListener('change', () => localStorage.setItem('hw', hwSel.value));
+$('#settingsBtn').addEventListener('click', () => $('#settingsDlg').showModal());
+$('#settingsClose').addEventListener('click', () => $('#settingsDlg').close());
+
+/* ---------- Netflix-style Catalog (Cinemeta with localStorage cache) ---------- */
+const CATALOG_DEFS = [
+  { id: 'pop_movies', type: 'movie', title: 'Popular - Movies', url: 'https://v3-cinemeta.strem.io/catalog/movie/top.json' },
+  { id: 'pop_series', type: 'series', title: 'Popular - Series', url: 'https://v3-cinemeta.strem.io/catalog/series/top.json' },
+  { id: 'top_movies', type: 'movie', title: 'Trending - Movies', url: 'https://v3-cinemeta.strem.io/catalog/movie/imdbRating.json' },
+  { id: 'top_series', type: 'series', title: 'Top Rated - Series', url: 'https://v3-cinemeta.strem.io/catalog/series/imdbRating.json' }
+];
+const catalogData = {};
+
+async function loadCatalog(def) {
+  const cacheKey = 'cat_' + def.id;
+  try {
+    const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+    if (cached && Date.now() - cached.ts < 3600 * 1000 && Array.isArray(cached.items)) {
+      catalogData[def.id] = cached.items;
+      return;
+    }
+  } catch { /* ignore */ }
+  try {
+    const res = await fetch(def.url, { signal: AbortSignal.timeout(9000) });
+    if (!res.ok) return;
+    const json = await res.json();
+    const items = (json.metas || []).slice(0, 24).map((m) => ({
+      id: m.imdb_id || m.id,
+      type: def.type,
+      name: m.name,
+      year: m.releaseInfo || '',
+      rating: m.imdbRating || '',
+      poster: m.poster || '',
+      background: m.background || m.poster || '',
+      description: m.description || ''
+    }));
+    catalogData[def.id] = items;
+    try { localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), items })); } catch { /* quota */ }
+  } catch { /* offline */ }
+}
+
+function renderCatalogView() {
+  const defs = CATALOG_DEFS.filter((d) =>
+    currentTab === 'home' ? true : currentTab === 'movies' ? d.type === 'movie' : d.type === 'series'
+  );
+  const firstList = catalogData[defs[0].id] || [];
+  const heroItem = firstList[0];
+  const hero = $('#heroBanner');
+  if (heroItem) {
+    hero.style.backgroundImage = `url("${heroItem.background || heroItem.poster}")`;
+    $('#heroTitle').textContent = heroItem.name;
+    $('#heroMeta').textContent = [heroItem.year, heroItem.rating ? '★ ' + heroItem.rating : ''].filter(Boolean).join('  •  ');
+    $('#heroDesc').textContent = heroItem.description || 'Stream instantly in HD or 4K with subtitles.';
+    $('#heroPlayBtn').onclick = () => openDetail(heroItem, true);
+    $('#heroInfoBtn').onclick = () => openDetail(heroItem, false);
+    hero.classList.remove('hidden');
+  } else {
+    hero.classList.add('hidden');
+  }
+
+  const wrap = $('#catalogRows');
+  wrap.replaceChildren();
+  defs.forEach((def) => {
+    const items = catalogData[def.id];
+    if (!items || !items.length) return;
+    const sec = el('section', 'cat-section');
+    const head = el('div', 'cat-head');
+    head.append(el('h2', null, def.title));
+    const row = el('div', 'cat-row');
+    items.forEach((it) => {
+      const card = el('button', 'poster-card');
+      card.type = 'button';
+      const img = el('img', 'poster-img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = it.name;
+      img.src = it.poster;
+      const t = el('div', 'poster-title', it.name);
+      const sub = el('div', 'poster-sub', [it.year, it.rating ? '★ ' + it.rating : ''].filter(Boolean).join(' • '));
+      card.append(img, t, sub);
+      card.addEventListener('click', () => openDetail(it, false));
+      row.append(card);
+    });
+    sec.append(head, row);
+    wrap.append(sec);
+  });
+}
+
+// Defer catalog fetch slightly so initial paint is instantaneous on slow PCs
+setTimeout(async () => {
+  await Promise.allSettled(CATALOG_DEFS.map(loadCatalog));
+  if (currentTab !== 'search') renderCatalogView();
+}, 40);
+
+/* ---------- Detail / Stream Picker Dialog ---------- */
+let detailItem = null;
+async function openDetail(item, autoPlayBest) {
+  detailItem = item;
+  $('#detailTitle').textContent = item.name;
+  $('#detailMeta').textContent = [item.type === 'series' ? 'Series' : 'Movie', item.year, item.rating ? '★ ' + item.rating : ''].filter(Boolean).join('  •  ');
+  $('#detailDesc').textContent = item.description || '';
+  $('#detailPoster').src = item.poster || '';
+  $('#episodeBar').classList.toggle('hidden', item.type !== 'series');
+  $('#detailStreams').replaceChildren();
+  $('#detailDlg').showModal();
+  await fetchDetailStreams(autoPlayBest);
+}
+
+async function fetchDetailStreams(autoPlayBest) {
+  if (!detailItem) return;
+  const query = detailItem.type === 'series'
+    ? `${detailItem.name} S${String(Number($('#epSeason').value) || 1).padStart(2, '0')}E${String(Number($('#epNum').value) || 1).padStart(2, '0')}`
+    : detailItem.name;
+  $('#detailStatus').textContent = `Searching all sources for "${query}"…`;
+  const ul = $('#detailStreams');
+  ul.replaceChildren();
+
+  const r = await api.search('all', query);
+  if (!r.ok) { $('#detailStatus').textContent = 'Search failed: ' + r.error; return; }
+  const list = r.data.filter((x) => x.seeders == null || x.seeders >= 1);
+  if (!list.length) { $('#detailStatus').textContent = 'No active streams found. Try adjusting season/episode or searching manually.'; return; }
+  if (autoPlayBest) {
+    $('#detailDlg').close();
+    play(list[0], detailItem.name);
+    return;
+  }
+  $('#detailStatus').textContent = `${list.length} streams available`;
+  list.slice(0, 35).forEach((it) => {
+    const li = el('li', 'row item');
+    const main = el('div');
+    const title = el('div', 'title', it.title);
+    title.title = it.title;
+    const tags = el('div', 'tags');
+    if (it.providerLabel) tags.append(el('span', 'tag src', it.providerLabel));
+    [it.quality, it.source, it.codec, it.hdr].filter((t) => t && t !== 'Unknown').forEach((t) => tags.append(el('span', 'tag' + (t === it.quality ? ' q' : ''), t)));
+    main.append(title, tags);
+    const seeds = el('div', 'seeds');
+    if (it.seeders == null) seeds.textContent = '—';
+    else { seeds.append(el('b', null, String(it.seeders)), document.createTextNode(' / ' + (it.leechers || 0))); }
+    const btn = el('button', 'primary sm', 'Play');
+    btn.addEventListener('click', () => { $('#detailDlg').close(); play(it, detailItem.name); });
+    li.append(main, el('div', 'size', fmtSize(it.size)), seeds, btn);
+    ul.append(li);
+  });
+}
+
+$('#epFetch').addEventListener('click', () => fetchDetailStreams(false));
+$('#detailClose').addEventListener('click', () => $('#detailDlg').close());
+
+/* ---------- Torrent Search & Filters ---------- */
 const QUALITIES = ['all', '2160p', '1080p', '720p', '480p'];
 const RANK = { '2160p': 4, '1080p': 3, '720p': 2, '576p': 1, '480p': 1 };
 let results = [];
 let qualityFilter = 'all';
 let searchToken = 0;
-let hasSearched = false; // false until a search has completed
-
-const hwSel = $('#hw');
-hwSel.value = localStorage.getItem('hw') || 'auto';
-hwSel.addEventListener('change', () => localStorage.setItem('hw', hwSel.value));
+let hasSearched = false;
 
 (async () => {
   const r = await api.providers();
-  if (r.ok) r.data.forEach((p) => { const o = el('option', null, p.label); o.value = p.id; $('#provider').append(o); });
+  if (r.ok) {
+    r.data.forEach((p) => { const o = el('option', null, p.label); o.value = p.id; $('#provider').append(o); });
+  }
 })();
 
 QUALITIES.forEach((q) => {
@@ -63,15 +226,22 @@ $('#searchForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const q = $('#q').value.trim();
   if (!q) return;
+  const direct = parseLink(q);
+  if (direct) {
+    $('#q').value = '';
+    play({ title: titleFromLink(direct), link: direct });
+    return;
+  }
+  switchTab('search');
   const token = ++searchToken;
   results = [];
   hasSearched = false;
   render(true);
-  setNotice('Searching…');
-  const r = await api.search($('#provider').value, q);
-  if (token !== searchToken) return; // a newer search replaced this one
+  setNotice('Searching across sources…');
+  const r = await api.search($('#provider').value || 'all', q);
+  if (token !== searchToken) return;
   if (!r.ok) {
-    setNotice('Search failed: ' + r.error + '. Check your connection or try another source.', true);
+    setNotice('Search failed: ' + r.error, true);
     return;
   }
   results = r.data;
@@ -93,8 +263,8 @@ function render(skipNotice) {
   ul.replaceChildren();
   if (!skipNotice && hasSearched) {
     if (!results.length) setNotice('No releases found. Try different keywords or another source.');
-    else if (!list.length) setNotice('No releases match these filters. Lower the minimum seeders or pick another quality.');
-    else setNotice(list.length + ' releases');
+    else if (!list.length) setNotice('No releases match these filters. Lower minimum seeders or change quality.');
+    else setNotice(list.length + ' releases found');
   }
 
   list.forEach((it) => {
@@ -103,12 +273,13 @@ function render(skipNotice) {
     const title = el('div', 'title', it.title);
     title.title = it.title;
     const tags = el('div', 'tags');
+    if (it.providerLabel) tags.append(el('span', 'tag src', it.providerLabel));
     [it.quality, it.source, it.codec, it.hdr].filter((t) => t && t !== 'Unknown').forEach((t) => tags.append(el('span', 'tag' + (t === it.quality ? ' q' : ''), t)));
     main.append(title, tags);
 
     const seeds = el('div', 'seeds');
     if (it.seeders == null) seeds.textContent = '—';
-    else { seeds.append(el('b', null, String(it.seeders)), document.createTextNode(' / ' + it.leechers)); }
+    else { seeds.append(el('b', null, String(it.seeders)), document.createTextNode(' / ' + (it.leechers || 0))); }
 
     const btn = el('button', 'primary', 'Stream');
     btn.addEventListener('click', () => play(it));
@@ -122,7 +293,7 @@ function parseLink(raw) {
   const s = String(raw || '').trim();
   if (/^[0-9a-f]{40}$/i.test(s) || /^[A-Z2-7]{32}$/i.test(s)) return 'magnet:?xt=urn:btih:' + s;
   if (/^magnet:\?/i.test(s) && /[?&]xt=urn:btih:/i.test(s)) return s;
-  if (/^https?:\/\/\S+$/i.test(s)) return s;
+  if (/^https?:\/\/\S+\.torrent(\?.*)?$/i.test(s)) return s;
   return null;
 }
 
@@ -141,9 +312,10 @@ function titleFromLink(link) {
 
 $('#linkForm').addEventListener('submit', (e) => {
   e.preventDefault();
-  const link = parseLink($('#linkInput').value);
+  const raw = $('#linkInput').value.trim();
+  const link = parseLink(raw) || (/^https?:\/\/\S+$/i.test(raw) ? raw : null);
   if (!link) {
-    setNotice('That does not look like a magnet link, a .torrent URL or an info-hash.', true);
+    setNotice('That does not look like a magnet link, .torrent URL, or info-hash.', true);
     return;
   }
   $('#linkInput').value = '';
@@ -160,7 +332,7 @@ function toast(text, ms = 4500) {
   if (ms) toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
 }
 
-/* ---------- Phone access (desktop app only) ---------- */
+/* ---------- Phone access / Android bridge ---------- */
 function renderRemote(info) {
   $('#remoteOn').checked = info.enabled;
   $('#remoteBody').classList.toggle('hidden', !info.enabled);
@@ -208,16 +380,172 @@ if (api.isDesktop) {
   });
 }
 
-// The Android wrapper app exposes a small bridge so the user can switch PCs.
-if (window.StreamLiteAndroid) {
+if (window.StreamLiteAndroid || window.StreamLiteNative) {
   $('#changeServer').classList.remove('hidden');
-  $('#changeServer').addEventListener('click', () => window.StreamLiteAndroid.changeServer());
+  $('#changeServer').addEventListener('click', () => {
+    if (window.StreamLiteAndroid) window.StreamLiteAndroid.changeServer();
+    else if (window.StreamLiteNative) window.StreamLiteNative.changeServer();
+  });
 }
+
+/* ---------- Captions & Subtitles Engine ---------- */
+let subTracks = [];
+let activeSubId = 'off';
+let activeCues = [];
+let subOffset = 0;
+
+function parseVttTime(s) {
+  const p = String(s || '').trim().replace(',', '.').split(':');
+  if (p.length === 3) return Number(p[0]) * 3600 + Number(p[1]) * 60 + parseFloat(p[2]);
+  if (p.length === 2) return Number(p[0]) * 60 + parseFloat(p[1]);
+  return 0;
+}
+
+function parseVttCues(vttText) {
+  const lines = String(vttText || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  const cues = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    if (line.includes('-->')) {
+      const [a, b] = line.split('-->');
+      const start = parseVttTime(a);
+      const end = parseVttTime((b || '').trim().split(/\s+/)[0]);
+      i++;
+      const textLines = [];
+      while (i < lines.length && lines[i].trim() !== '') {
+        textLines.push(lines[i].replace(/<[^>]+>/g, ''));
+        i++;
+      }
+      if (!isNaN(start) && !isNaN(end) && textLines.length) {
+        cues.push({ start, end, text: textLines.join('\n') });
+      }
+    }
+    i++;
+  }
+  return cues;
+}
+
+function srtToVttClient(srt) {
+  return 'WEBVTT\n\n' + String(srt || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+}
+
+function renderSubtitleOverlay() {
+  const box = $('#subOverlay');
+  if (!activeCues.length || activeSubId === 'off') {
+    box.classList.add('hidden');
+    return;
+  }
+  const t = position() + subOffset;
+  const hit = activeCues.filter((c) => t >= c.start && t <= c.end);
+  if (!hit.length) {
+    box.classList.add('hidden');
+  } else {
+    box.textContent = hit.map((c) => c.text).join('\n');
+    box.classList.remove('hidden');
+  }
+}
+
+function renderCcTracks() {
+  const box = $('#ccTracks');
+  box.replaceChildren();
+  const makeBtn = (id, label) => {
+    const b = el('button', 'cc-track' + (activeSubId === id ? ' active' : ''), label);
+    b.type = 'button';
+    b.addEventListener('click', () => selectSubtitle(id));
+    box.append(b);
+  };
+  makeBtn('off', 'Off');
+  subTracks.forEach((tr) => makeBtn(tr.id, tr.label));
+  $('#ccBtn').classList.toggle('active', activeSubId !== 'off');
+}
+
+async function selectSubtitle(id) {
+  activeSubId = id;
+  activeCues = [];
+  renderCcTracks();
+  if (id === 'off') { renderSubtitleOverlay(); return; }
+  const tr = subTracks.find((x) => x.id === id);
+  if (!tr) return;
+  try {
+    let vtt = tr.vttText;
+    if (!vtt && tr.url) {
+      toast('Loading subtitle…', 2000);
+      const res = await fetch(tr.url);
+      vtt = await res.text();
+      tr.vttText = vtt;
+    }
+    if (vtt) activeCues = parseVttCues(vtt);
+    renderSubtitleOverlay();
+  } catch {
+    toast('Could not load subtitle track.');
+  }
+}
+
+$('#ccBtn').addEventListener('click', () => $('#ccMenu').classList.toggle('hidden'));
+$('#ccClose').addEventListener('click', () => $('#ccMenu').classList.add('hidden'));
+$('#ccSyncMinus').addEventListener('click', () => { subOffset = Number((subOffset - 0.5).toFixed(1)); $('#ccSyncVal').textContent = (subOffset > 0 ? '+' : '') + subOffset.toFixed(1) + 's'; renderSubtitleOverlay(); });
+$('#ccSyncPlus').addEventListener('click', () => { subOffset = Number((subOffset + 0.5).toFixed(1)); $('#ccSyncVal').textContent = (subOffset > 0 ? '+' : '') + subOffset.toFixed(1) + 's'; renderSubtitleOverlay(); });
+
+document.querySelectorAll('.cc-sz').forEach((b) => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.cc-sz').forEach((x) => x.classList.remove('active'));
+    b.classList.add('active');
+    $('#subOverlay').classList.remove('size-s', 'size-m', 'size-l');
+    $('#subOverlay').classList.add('size-' + b.dataset.sz);
+  });
+});
+document.querySelectorAll('.cc-bg').forEach((b) => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.cc-bg').forEach((x) => x.classList.remove('active'));
+    b.classList.add('active');
+    $('#subOverlay').classList.remove('bg-none', 'bg-soft', 'bg-box');
+    $('#subOverlay').classList.add('bg-' + b.dataset.bg);
+  });
+});
+
+$('#ccFile').addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  const raw = await f.text();
+  const vtt = /\.vtt$/i.test(f.name) ? raw : srtToVttClient(raw);
+  const id = 'local_' + Date.now();
+  subTracks.push({ id, label: f.name, vttText: vtt });
+  selectSubtitle(id);
+  e.target.value = '';
+});
+
+$('#ccOnlineBtn').addEventListener('click', async () => {
+  const listEl = $('#ccOnlineList');
+  listEl.classList.remove('hidden');
+  listEl.textContent = 'Searching online subtitles…';
+  const query = (S && S.searchTitle) || $('#nowTitle').textContent;
+  const r = await api.searchSubtitles(query);
+  listEl.replaceChildren();
+  if (!r.ok || !r.data.length) {
+    listEl.append(el('p', 'muted small', 'No online subtitles found.'));
+    return;
+  }
+  r.data.slice(0, 15).forEach((sub) => {
+    const b = el('button', 'cc-track', sub.label);
+    b.type = 'button';
+    b.addEventListener('click', async () => {
+      toast('Downloading subtitle…', 2000);
+      const fr = await api.fetchSubtitle(sub.url);
+      if (!fr.ok) { toast('Failed to download subtitle.'); return; }
+      const id = 'onl_' + Date.now();
+      subTracks.push({ id, label: sub.label, vttText: fr.data });
+      listEl.classList.add('hidden');
+      selectSubtitle(id);
+    });
+    listEl.append(b);
+  });
+});
 
 /* ---------- Player ---------- */
 const v = $('#video');
 const stage = $('#stage');
-let S = null;          // active stream info
+let S = null;
 let playToken = 0;
 let dragging = false;
 let lastStats = null;
@@ -243,9 +571,8 @@ function setOverlay(text, isError) {
   if (text == null || isError) $('#overlayDetail').textContent = '';
 }
 
-// Live numbers on the loading screen so a slow torrent never looks frozen.
 function updateOverlayDetail() {
-  if (!overlayVisible() || S) { return; }
+  if (!overlayVisible() || S) return;
   const secs = Math.max(0, Math.round((Date.now() - connectStart) / 1000));
   const parts = [];
   if (lastStats) {
@@ -257,14 +584,24 @@ function updateOverlayDetail() {
   $('#overlayDetail').textContent = parts.join('  ·  ');
 }
 
-async function play(item) {
+async function play(item, friendlyTitle) {
   const token = ++playToken;
   S = null;
   lastStats = null;
+  subTracks = [];
+  activeSubId = 'off';
+  activeCues = [];
+  subOffset = 0;
+  $('#ccSyncVal').textContent = '0.0s';
+  $('#ccMenu').classList.add('hidden');
+  $('#ccOnlineList').classList.add('hidden');
+  $('#subOverlay').classList.add('hidden');
   connectStart = Date.now();
   showView('player');
-  $('#nowTitle').textContent = item.title;
+  $('#nowTitle').textContent = friendlyTitle || item.title;
   $('#modeBadge').classList.add('hidden');
+  $('#vlcBtn').classList.add('hidden');
+  $('#audioSel').classList.add('hidden');
   $('#statsBox').classList.add('hidden');
   $('#seek').disabled = true;
   updateUi();
@@ -275,10 +612,61 @@ async function play(item) {
   if (token !== playToken) return;
   if (!r.ok) { setOverlay(r.error, true); return; }
 
-  S = { ...r.data, offset: 0, mode: r.data.directUrl ? 'direct' : 'stream' };
+  S = {
+    ...r.data,
+    searchTitle: friendlyTitle || item.title,
+    offset: 0,
+    audioIndex: 0,
+    mode: r.data.directUrl ? 'direct' : 'stream'
+  };
+
+  subTracks = Array.isArray(S.subtitles) ? [...S.subtitles] : [];
+  renderCcTracks();
+  if (subTracks.length) selectSubtitle(subTracks[0].id);
+
+  const aSel = $('#audioSel');
+  aSel.replaceChildren();
+  if (Array.isArray(S.audioTracks) && S.audioTracks.length > 1) {
+    S.audioTracks.forEach((a) => {
+      const o = el('option', null, `Audio: ${a.lang} (${a.codec})`);
+      o.value = String(a.index);
+      aSel.append(o);
+    });
+    aSel.classList.remove('hidden');
+  }
+
+  if ((api.isDesktop || api.isAndroidStandalone) && S.fileUrl) {
+    $('#vlcBtn').classList.remove('hidden');
+  }
+
+  // On Android standalone, native Media3 ExoPlayer plays MKV/HEVC/AC3 directly without transcoding!
+  if (api.isAndroidStandalone && window.StreamLiteNative && window.StreamLiteNative.playNative && S.fileUrl) {
+    setOverlay(null);
+    window.StreamLiteNative.playNative(JSON.stringify({
+      url: S.fileUrl,
+      title: $('#nowTitle').textContent,
+      subtitles: subTracks
+    }));
+    return;
+  }
+
   showBadge();
   load(0);
 }
+
+$('#audioSel').addEventListener('change', () => {
+  if (!S) return;
+  S.audioIndex = Number($('#audioSel').value) || 0;
+  S.mode = 'stream';
+  load(position());
+});
+
+$('#vlcBtn').addEventListener('click', async () => {
+  if (!S || !S.fileUrl) return;
+  const r = await api.openVlc(S.fileUrl);
+  if (!r.ok) toast(r.error);
+  else toast('Opened stream in ' + (r.data && r.data.launched ? r.data.launched : 'external player'));
+});
 
 function showBadge() {
   const b = $('#modeBadge');
@@ -295,7 +683,8 @@ function load(sec) {
     v.src = S.directUrl;
   } else {
     S.offset = Math.floor(sec);
-    v.src = S.streamUrl + (S.streamUrl.includes('?') ? '&' : '?') + 'start=' + S.offset + '&r=' + Date.now();
+    const sep = S.streamUrl.includes('?') ? '&' : '?';
+    v.src = `${S.streamUrl}${sep}start=${S.offset}&a=${S.audioIndex || 0}&r=${Date.now()}`;
   }
   v.defaultPlaybackRate = rate;
   v.playbackRate = rate;
@@ -320,8 +709,6 @@ function bufferedAhead() {
   return 0;
 }
 
-// Direct mode: the browser turns this into HTTP Range requests, which the engine maps to torrent pieces.
-// Stream mode: re-open the ffmpeg pipeline at the new offset unless that time is already buffered.
 function seekTo(t) {
   const d = duration();
   if (!S || !d || !isFinite(d)) return;
@@ -353,6 +740,7 @@ function updateUi() {
   setIcon($('#mute'), muted ? 'mute' : 'vol');
   $('#mute').setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
   setIcon($('#fs'), document.fullscreenElement ? 'fsx' : 'fs');
+  renderSubtitleOverlay();
   renderStats();
 }
 
@@ -386,26 +774,26 @@ v.addEventListener('canplay', () => setOverlay(null));
 v.addEventListener('waiting', () => setOverlay('Buffering…'));
 v.addEventListener('error', () => {
   if (!S) return;
-  if (S.mode === 'direct') { // browser rejected the file: switch to the ffmpeg pipeline at the same spot
+  if (S.mode === 'direct') {
     const at = v.currentTime;
     S.mode = 'stream';
     S.modeLabel = 'Converted by ffmpeg (browser rejected the direct file)';
     showBadge();
     load(at);
   } else {
-    setOverlay('This video could not be played. Go back and try another release.', true);
+    setOverlay('Could not play in built-in player. Try clicking VLC at the top right or pick another stream.', true);
   }
 });
 
 function flashBig() {
   const b = $('#bigPlay');
-  setIcon(b, v.paused ? 'pause' : 'play'); // shows the action that was just performed
+  setIcon(b, v.paused ? 'pause' : 'play');
   b.classList.remove('hidden');
   b.style.animation = 'none';
   void b.offsetWidth;
   b.style.animation = '';
   clearTimeout(flashBig.t);
-  flashBig.t = setTimeout(() => b.classList.add('hidden'), 600);
+  flashBig.t = setTimeout(() => b.classList.add('hidden'), 550);
 }
 
 function togglePlay() {
@@ -441,7 +829,6 @@ $('#seek').addEventListener('input', () => {
 });
 $('#seek').addEventListener('change', () => { dragging = false; seekTo((Number($('#seek').value) / 1000) * duration()); });
 
-// Hover time preview on the timeline.
 const tl = $('#timeline');
 tl.addEventListener('pointermove', (e) => {
   const d = duration();
@@ -466,6 +853,7 @@ async function leave() {
   v.load();
   if (document.fullscreenElement) document.exitFullscreen();
   $('#toast').classList.add('hidden');
+  $('#ccMenu').classList.add('hidden');
   showView('browse');
   await api.stop();
 }
@@ -482,13 +870,13 @@ document.addEventListener('keydown', (e) => {
     case 'ArrowLeft': e.preventDefault(); seekTo(position() - 10); break;
     case 'ArrowUp': e.preventDefault(); v.volume = Math.min(1, v.volume + 0.1); $('#vol').value = String(v.volume); break;
     case 'ArrowDown': e.preventDefault(); v.volume = Math.max(0, v.volume - 0.1); $('#vol').value = String(v.volume); break;
-    case 'f': toggleFs(); break;
-    case 'm': v.muted = !v.muted; break;
+    case 'c': case 'C': $('#ccMenu').classList.toggle('hidden'); break;
+    case 'f': case 'F': toggleFs(); break;
+    case 'm': case 'M': v.muted = !v.muted; break;
     case 'Escape': if (!document.fullscreenElement) leave(); break;
   }
 });
 
-// Hide controls and cursor while playing and idle (mouse or touch).
 function wake() {
   stage.classList.remove('idle');
   clearTimeout(idleTimer);
@@ -499,7 +887,6 @@ stage.addEventListener('pointerdown', wake);
 stage.addEventListener('mouseleave', () => { if (!v.paused) stage.classList.add('idle'); });
 v.addEventListener('pause', wake);
 
-/* ---------- Open a link passed in the address (?play=magnet…) ---------- */
 {
   const wanted = new URLSearchParams(location.search).get('play');
   const link = wanted && parseLink(wanted);
