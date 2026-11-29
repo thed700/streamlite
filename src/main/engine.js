@@ -6,6 +6,7 @@ const path = require('path');
 const { pipeline } = require('stream');
 const { probe, serveTranscode, extractSubtitleVtt } = require('./ffmpeg');
 const { srtToVtt } = require('./subtitles');
+const { resolveDebrid, extractHash } = require('./debrid');
 
 const VIDEO_EXT = new Set([
   '.mp4', '.m4v', '.mkv', '.webm', '.mov', '.avi', '.ts', '.m2ts', '.wmv', '.flv', '.mpg', '.mpeg', '.ogv', '.3gp'
@@ -19,9 +20,24 @@ const CACHE_DIR = path.join(os.tmpdir(), 'streamlite-cache');
 const HEAD_BYTES = 4 * 1024 * 1024;
 const TAIL_BYTES = 3 * 1024 * 1024;
 
-const rmCache = () =>
-  fs.promises.rm(CACHE_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+const rmPath = (p) =>
+  fs.promises.rm(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+const rmCache = () => rmPath(CACHE_DIR);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function dirSize(dir) {
+  let total = 0;
+  let entries;
+  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return 0; }
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) total += await dirSize(full);
+    else if (e.isFile()) {
+      try { total += (await fs.promises.stat(full)).size; } catch { /* ignore */ }
+    }
+  }
+  return total;
+}
 
 function canPlayDirect(ext, info) {
   if (!info) return ext === '.mp4' || ext === '.m4v' || ext === '.webm';
@@ -63,11 +79,13 @@ function readTorrentFileText(file) {
 }
 
 class Engine {
-  constructor({ onStats, onStatus }) {
+  constructor({ onStats, onStatus, cacheLimitGb = 0 }) {
     this.onStats = onStats || (() => {});
     this.onStatus = onStatus || (() => {});
+    this.cacheLimitGb = Number(cacheLimitGb) || 0;
     this.session = 0;
     this.active = null;
+    this.activeExternalUrl = null;
     this.torrent = null;
     this.client = null;
     this.server = null;
@@ -82,8 +100,9 @@ class Engine {
     this.client = new WebTorrent({ utp: false, maxConns: 55 });
     this.client.on('error', (err) => console.error('[webtorrent]', err.message));
 
-    await rmCache();
+    if (this.cacheLimitGb <= 0) await rmCache();
     await fs.promises.mkdir(CACHE_DIR, { recursive: true });
+    if (this.cacheLimitGb > 0) await this.pruneCache();
 
     await new Promise((resolve, reject) => {
       this.server = http.createServer((req, res) => this._handle(req, res));
@@ -97,11 +116,61 @@ class Engine {
     this.timer = setInterval(() => this._emitStats(), 1000);
   }
 
+  async setCacheLimit(gb) {
+    this.cacheLimitGb = Math.max(0, Number(gb) || 0);
+    if (this.cacheLimitGb === 0 && !this.torrent) {
+      await rmCache();
+      await fs.promises.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
+    } else if (this.cacheLimitGb > 0) {
+      await this.pruneCache();
+    }
+    return this.getCacheInfo();
+  }
+
+  async getCacheInfo() {
+    const bytes = await dirSize(CACHE_DIR);
+    return { limitGb: this.cacheLimitGb, bytes };
+  }
+
+  async clearCache() {
+    if (!this.torrent) {
+      await rmCache();
+      await fs.promises.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
+    }
+    return this.getCacheInfo();
+  }
+
+  async pruneCache(keepDirName = null) {
+    if (this.cacheLimitGb <= 0) return;
+    const maxBytes = this.cacheLimitGb * 1024 * 1024 * 1024;
+    let entries;
+    try { entries = await fs.promises.readdir(CACHE_DIR, { withFileTypes: true }); } catch { return; }
+    const items = [];
+    let total = 0;
+    for (const e of entries) {
+      const full = path.join(CACHE_DIR, e.name);
+      try {
+        const st = await fs.promises.stat(full);
+        const sz = e.isDirectory() ? await dirSize(full) : st.size;
+        total += sz;
+        items.push({ name: e.name, full, mtimeMs: st.mtimeMs, size: sz });
+      } catch { /* ignore */ }
+    }
+    if (total <= maxBytes) return;
+    items.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const it of items) {
+      if (total <= maxBytes) break;
+      if (keepDirName && it.name === keepDirName) continue;
+      await rmPath(it.full);
+      total -= it.size;
+    }
+  }
+
   _status(text) {
     try { this.onStatus(text); } catch { /* window gone */ }
   }
 
-  async start({ source, hw = 'auto' }) {
+  async start({ source, hw = 'auto', debrid = null }) {
     if (typeof source !== 'string' || !/^(magnet:|https?:\/\/)/i.test(source)) {
       throw new Error('Unsupported torrent source.');
     }
@@ -109,9 +178,48 @@ class Engine {
     await this._teardown();
     if (id !== this.session) throw new Error('Cancelled');
 
+    // Optional Real-Debrid / TorBox direct HTTPS instant streaming
+    if (debrid && debrid.provider && debrid.provider !== 'none' && debrid.apiKey) {
+      try {
+        const resolved = await resolveDebrid({
+          provider: debrid.provider,
+          apiKey: debrid.apiKey,
+          source,
+          onStatus: (msg) => this._status(msg)
+        });
+        if (id !== this.session) throw new Error('Cancelled');
+        if (resolved && resolved.url) {
+          this.activeExternalUrl = resolved.url;
+          return {
+            name: resolved.name,
+            size: resolved.size || 0,
+            duration: 0,
+            resolution: '',
+            videoCodec: 'HTTPS',
+            directUrl: resolved.url,
+            fileUrl: resolved.url,
+            streamUrl: resolved.url,
+            downloadUrl: resolved.url,
+            isDebrid: true,
+            modeLabel: `${resolved.providerLabel} HTTPS (Instant)`,
+            audioTracks: [],
+            subtitles: []
+          };
+        }
+      } catch (err) {
+        if (id !== this.session) throw new Error('Cancelled');
+        this._status(`Debrid fallback (${err.message || 'not cached'}) — switching to P2P...`);
+      }
+    }
+
     try {
       this._status('Finding peers...');
-      const torrent = await this._addTorrent(source);
+      const hash = extractHash(source);
+      const targetDir = this.cacheLimitGb > 0 && hash
+        ? path.join(CACHE_DIR, hash.slice(0, 16))
+        : CACHE_DIR;
+      await fs.promises.mkdir(targetDir, { recursive: true });
+      const torrent = await this._addTorrent(source, targetDir);
       if (id !== this.session) throw new Error('Cancelled');
 
       const videos = torrent.files.filter((f) => VIDEO_EXT.has(path.extname(f.name).toLowerCase()));
@@ -132,7 +240,10 @@ class Engine {
       torrent.critical(Math.max(first, last - Math.ceil(TAIL_BYTES / pl) + 1), last);
 
       const fileUrl = `http://127.0.0.1:${this.port}/file/${id}`;
-      this.active = { id, torrent, file, ext, hw, plan: null, fileUrl, subFiles, embeddedSubs: [] };
+      this.active = {
+        id, torrent, file, ext, hw, plan: null, fileUrl, subFiles, embeddedSubs: [],
+        cacheSubDir: this.cacheLimitGb > 0 && hash ? hash.slice(0, 16) : null
+      };
 
       this._status('Reading video & subtitle tracks...');
       const ctl = new AbortController();
@@ -182,7 +293,7 @@ class Engine {
     }
   }
 
-  _addTorrent(source) {
+  _addTorrent(source, targetDir) {
     return new Promise((resolve, reject) => {
       let settled = false;
       let timer = null;
@@ -192,7 +303,7 @@ class Engine {
         clearTimeout(timer);
         reject(err);
       };
-      const t = this.client.add(source, { path: CACHE_DIR, deselect: true });
+      const t = this.client.add(source, { path: targetDir || CACHE_DIR, deselect: true });
       this.torrent = t;
       timer = setTimeout(
         () => fail(new Error('No peers responded. This release may be dead; try one with more seeders.')),
@@ -215,22 +326,29 @@ class Engine {
   }
 
   _teardown() {
+    const keepSub = this.active && this.active.cacheSubDir;
     this.active = null;
+    this.activeExternalUrl = null;
     if (this.probeCtrl) { this.probeCtrl.abort(); this.probeCtrl = null; }
     const t = this.torrent;
     this.torrent = null;
+    const keepCache = this.cacheLimitGb > 0;
     const run = async () => {
       if (t) {
         await Promise.race([
           new Promise((resolve) => {
-            try { t.destroy({ destroyStore: true }, () => resolve()); } catch { resolve(); }
+            try { t.destroy({ destroyStore: !keepCache }, () => resolve()); } catch { resolve(); }
           }),
           sleep(3000)
         ]);
       }
       if (this.torrent) return;
-      await rmCache();
-      await fs.promises.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
+      if (!keepCache) {
+        await rmCache();
+        await fs.promises.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
+      } else {
+        await this.pruneCache(keepSub);
+      }
     };
     this._td = this._td.then(run, run);
     return this._td;
@@ -244,7 +362,8 @@ class Engine {
     if (this.client) {
       await Promise.race([new Promise((resolve) => this.client.destroy(() => resolve())), sleep(3000)]);
     }
-    await rmCache();
+    if (this.cacheLimitGb <= 0) await rmCache();
+    else await this.pruneCache();
   }
 
   _emitStats() {

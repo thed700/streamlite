@@ -1,13 +1,14 @@
 {
   "name": "streamlite",
   "productName": "StreamLite",
-  "version": "1.2.0",
-  "description": "Lightweight Netflix-style torrent streaming desktop & Android player with captions",
+  "version": "2.0.0",
+  "description": "Lightweight Netflix-style torrent & Debrid streaming desktop, Android & Android TV player",
   "main": "src/main/main.js",
   "author": "StreamLite",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
+    "sync:android": "node -e \"const fs=require('fs'),p=require('path');for(const f of ['index.html','styles.css','app.js','web-api.js'])fs.copyFileSync(p.join('src/renderer',f),p.join('android/app/src/main/assets/www',f))\"",
     "dist": "electron-builder --win --publish never",
     "dist:win": "electron-builder --win --publish never",
     "dist:linux": "electron-builder --linux deb --publish never"
@@ -67,7 +68,7 @@
       ],
       "category": "AudioVideo;Video;Player;",
       "maintainer": "StreamLite <thed700@users.noreply.github.com>",
-      "synopsis": "Lightweight torrent streaming desktop player",
+      "synopsis": "Lightweight torrent & Debrid streaming desktop player",
       "artifactName": "${productName}-${version}-${arch}.${ext}"
     },
     "deb": {

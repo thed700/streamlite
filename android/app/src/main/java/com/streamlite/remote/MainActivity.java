@@ -1,17 +1,22 @@
 package com.streamlite.remote;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -32,10 +37,14 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.TrackSelectionParameters;
+import androidx.media3.common.Tracks;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -60,26 +69,34 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Enumeration;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private static final String PREFS = "streamlite";
     private static final String KEY_URL = "server_url";
+    private static final String KEY_CACHE_GB = "cache_limit_gb";
     private static final String STANDALONE_URL = "file:///android_asset/www/index.html";
     private static final String EXTRA_TRACKERS =
             "&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"
@@ -100,6 +117,7 @@ public class MainActivity extends Activity {
     private ExoPlayer exoPlayer;
 
     private final ExecutorService bg = Executors.newCachedThreadPool();
+    private final ScheduledExecutorService ticker = Executors.newSingleThreadScheduledExecutor();
     private SessionManager ltSession;
     private volatile TorrentHandle activeHandle;
     private volatile File activeVideoFile;
@@ -107,6 +125,8 @@ public class MainActivity extends Activity {
     private volatile int activeFirstPiece = 0;
     private volatile int activeLastPiece = 0;
     private volatile int activePieceLength = 0;
+    private volatile String activeStreamTitle = "StreamLite";
+    private volatile int cacheLimitGb = 0;
     private final List<File> activeSubFiles = new ArrayList<>();
     private File cacheDir;
     private ServerSocket httpServer;
@@ -118,12 +138,26 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        cacheLimitGb = prefs.getInt(KEY_CACHE_GB, 0);
         cacheDir = new File(getCacheDir(), "streamlite-torrents");
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#0c0c10"));
         setContentView(root);
 
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
+            }
+        }
+
+        TorrentForegroundService.setOnStopCallback(() -> runOnUiThread(() -> {
+            streamSessionId++;
+            closeExoPlayer(true);
+            bg.execute(this::stopNativeTorrent);
+        }));
+
         startHttpServer();
+        startStatsTicker();
 
         String saved = prefs.getString(KEY_URL, "");
         if (!saved.isEmpty()) {
@@ -133,12 +167,27 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------- Local Piece-Aware HTTP Range Server ----------
+    private void startStatsTicker() {
+        ticker.scheduleAtFixedRate(() -> {
+            TorrentHandle th = activeHandle;
+            if (!running || th == null) return;
+            try {
+                TorrentStatus st = th.status();
+                emitJsStats(th);
+                String speed = fmtSpeed(st.downloadRate());
+                int pct = Math.min(100, Math.max(0, Math.round(st.progress() * 100f)));
+                String statusLine = "↓ " + speed + " · " + st.numPeers() + " peers · " + pct + "%";
+                TorrentForegroundService.update(this, activeStreamTitle, statusLine);
+            } catch (Exception ignored) { }
+        }, 1500, 1500, TimeUnit.MILLISECONDS);
+    }
+
+    // ---------- Local Piece-Aware HTTP Range Server (LAN-accessible for Cast/DLNA) ----------
 
     private void startHttpServer() {
         bg.execute(() -> {
             try {
-                httpServer = new ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"));
+                httpServer = new ServerSocket(0, 32, InetAddress.getByName("0.0.0.0"));
                 httpPort = httpServer.getLocalPort();
                 while (running && !httpServer.isClosed()) {
                     final Socket client = httpServer.accept();
@@ -146,6 +195,32 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) { }
         });
+    }
+
+    private String getLanIp() {
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                        return addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+        return "127.0.0.1";
+    }
+
+    private String toCastableUrl(String url) {
+        if (url == null) return "";
+        if (url.startsWith("http://127.0.0.1:")) {
+            return url.replace("http://127.0.0.1:", "http://" + getLanIp() + ":");
+        }
+        return url;
     }
 
     private void waitForPiece(int piece, int sid) {
@@ -271,7 +346,7 @@ public class MainActivity extends Activity {
         box.addView(title);
 
         TextView help = new TextView(this);
-        help.setText("Paste the Phone access link from your PC StreamLite app, or switch back to Standalone mode to stream directly on this phone.");
+        help.setText("Paste the Phone access link from your PC StreamLite app, or switch back to Standalone mode to stream directly on this device.");
         help.setTextColor(Color.parseColor("#989bad"));
         help.setTextSize(14);
         help.setPadding(0, dp(12), 0, dp(16));
@@ -342,6 +417,8 @@ public class MainActivity extends Activity {
 
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#0c0c10"));
+        web.setFocusable(true);
+        web.setFocusableInTouchMode(true);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -420,9 +497,19 @@ public class MainActivity extends Activity {
 
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         web.loadUrl(url);
+        web.requestFocus();
     }
 
-    // ---------- Native Media3 ExoPlayer Overlay ----------
+    // ---------- Native Media3 ExoPlayer Overlay (Audio/Sub Track Switcher + Cast/DLNA) ----------
+
+    private Button makeOverlayBtn(String text, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setFocusable(true);
+        b.setOnClickListener(listener);
+        return b;
+    }
 
     private void openExoPlayer(String streamUrl, String title, String quality, JSONArray subs) {
         closeExoPlayer(false);
@@ -438,12 +525,10 @@ public class MainActivity extends Activity {
 
         LinearLayout topActions = new LinearLayout(this);
         topActions.setOrientation(LinearLayout.HORIZONTAL);
+        topActions.setGravity(Gravity.CENTER_VERTICAL);
         topActions.setPadding(dp(12), dp(12), dp(12), dp(12));
 
-        Button backBtn = new Button(this);
-        backBtn.setText("Back");
-        backBtn.setOnClickListener(v -> closeExoPlayer(true));
-        topActions.addView(backBtn);
+        topActions.addView(makeOverlayBtn("Back", v -> closeExoPlayer(true)));
 
         if (quality != null && !quality.isEmpty()) {
             TextView qBadge = new TextView(this);
@@ -454,10 +539,10 @@ public class MainActivity extends Activity {
             topActions.addView(qBadge);
         }
 
-        Button vlcBtn = new Button(this);
-        vlcBtn.setText("Open in VLC");
-        vlcBtn.setOnClickListener(v -> launchExternalVideo(streamUrl, title));
-        topActions.addView(vlcBtn);
+        topActions.addView(makeOverlayBtn("Audio", v -> showTrackPicker(C.TRACK_TYPE_AUDIO, "Select Audio Track")));
+        topActions.addView(makeOverlayBtn("Subtitles", v -> showTrackPicker(C.TRACK_TYPE_TEXT, "Select Subtitles")));
+        topActions.addView(makeOverlayBtn("Cast", v -> launchCastIntent(streamUrl, title)));
+        topActions.addView(makeOverlayBtn("VLC", v -> launchExternalVideo(streamUrl, title)));
 
         nativePlayerWrap.addView(topActions, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
         root.addView(nativePlayerWrap, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -472,7 +557,7 @@ public class MainActivity extends Activity {
         exoPlayer.addListener(new Player.Listener() {
             @Override
             public void onPlayerError(PlaybackException error) {
-                Toast.makeText(MainActivity.this, "Format issue — tap 'Open in VLC' above.", Toast.LENGTH_LONG).show();
+                Toast.makeText(MainActivity.this, "Format issue — tap 'VLC' or 'Cast' above.", Toast.LENGTH_LONG).show();
             }
         });
         playerView.setPlayer(exoPlayer);
@@ -499,6 +584,70 @@ public class MainActivity extends Activity {
         exoPlayer.setPlayWhenReady(true);
     }
 
+    private void showTrackPicker(int trackType, String dialogTitle) {
+        if (exoPlayer == null) return;
+        Tracks tracks = exoPlayer.getCurrentTracks();
+        List<String> labels = new ArrayList<>();
+        List<Tracks.Group> groups = new ArrayList<>();
+        List<Integer> indices = new ArrayList<>();
+        int checked = -1;
+
+        boolean allowDisable = (trackType == C.TRACK_TYPE_TEXT);
+        if (allowDisable) {
+            labels.add("Off");
+            groups.add(null);
+            indices.add(-1);
+            if (exoPlayer.getTrackSelectionParameters().disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
+                checked = 0;
+            }
+        }
+
+        for (Tracks.Group g : tracks.getGroups()) {
+            if (g.getType() != trackType) continue;
+            for (int i = 0; i < g.length; i++) {
+                if (!g.isTrackSupported(i)) continue;
+                Format fmt = g.getTrackFormat(i);
+                StringBuilder sb = new StringBuilder();
+                if (fmt.label != null && !fmt.label.isEmpty()) sb.append(fmt.label);
+                else if (fmt.language != null && !fmt.language.isEmpty()) sb.append(fmt.language.toUpperCase(Locale.US));
+                else sb.append(trackType == C.TRACK_TYPE_AUDIO ? "Audio Track " : "Subtitle ").append(labels.size() + 1);
+
+                if (trackType == C.TRACK_TYPE_AUDIO) {
+                    if (fmt.channelCount > 0) sb.append(" • ").append(fmt.channelCount).append("ch");
+                    if (fmt.sampleMimeType != null) sb.append(" (").append(fmt.sampleMimeType.replace("audio/", "")).append(")");
+                }
+                if (g.isTrackSelected(i) && checked < 0) checked = labels.size();
+                labels.add(sb.toString());
+                groups.add(g);
+                indices.add(i);
+            }
+        }
+
+        if (labels.isEmpty() || (allowDisable && labels.size() == 1)) {
+            Toast.makeText(this, trackType == C.TRACK_TYPE_AUDIO ? "No alternate audio tracks found." : "No subtitle tracks loaded.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        CharSequence[] items = labels.toArray(new CharSequence[0]);
+        new AlertDialog.Builder(this)
+                .setTitle(dialogTitle)
+                .setSingleChoiceItems(items, checked, (dlg, which) -> {
+                    if (exoPlayer != null) {
+                        TrackSelectionParameters.Builder pb = exoPlayer.getTrackSelectionParameters().buildUpon();
+                        if (groups.get(which) == null) {
+                            pb.setTrackTypeDisabled(trackType, true);
+                        } else {
+                            pb.setTrackTypeDisabled(trackType, false);
+                            pb.setOverrideForType(new TrackSelectionOverride(groups.get(which).getMediaTrackGroup(), indices.get(which)));
+                        }
+                        exoPlayer.setTrackSelectionParameters(pb.build());
+                    }
+                    dlg.dismiss();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private void closeExoPlayer(boolean returnToBrowse) {
         if (exoPlayer != null) {
             exoPlayer.release();
@@ -523,6 +672,19 @@ public class MainActivity extends Activity {
             startActivity(Intent.createChooser(intent, "Open video with"));
         } catch (Exception e) {
             Toast.makeText(this, "No external player (e.g. VLC) found.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void launchCastIntent(String url, String title) {
+        try {
+            String castUrl = toCastableUrl(url);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(Uri.parse(castUrl), "video/*");
+            intent.putExtra("title", title != null ? title : "StreamLite");
+            intent.putExtra("secure_uri", true);
+            startActivity(Intent.createChooser(intent, "Cast / DLNA stream with"));
+        } catch (Exception e) {
+            Toast.makeText(this, "No Cast / DLNA receiver app (e.g. Web Video Caster, BubbleUPnP, VLC) found.", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -580,7 +742,9 @@ public class MainActivity extends Activity {
                 try {
                     JSONObject args = new JSONObject(jsonArgs);
                     String source = args.optString("source", "");
-                    JSONObject data = startNativeTorrent(source);
+                    String title = args.optString("title", "StreamLite");
+                    JSONObject debrid = args.optJSONObject("debrid");
+                    JSONObject data = startNativeTorrent(source, title, debrid);
                     res = new JSONObject().put("ok", true).put("data", data).toString();
                 } catch (Exception e) {
                     res = errJson(e.getMessage());
@@ -618,6 +782,79 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return errJson(e.getMessage());
             }
+        }
+
+        @JavascriptInterface
+        public String castStream(String jsonArgs) {
+            try {
+                JSONObject o = new JSONObject(jsonArgs);
+                String u = o.getString("url");
+                String t = o.optString("title", "StreamLite");
+                runOnUiThread(() -> launchCastIntent(u, t));
+                return "{\"ok\":true}";
+            } catch (Exception e) {
+                return errJson(e.getMessage());
+            }
+        }
+
+        @JavascriptInterface
+        public String cacheInfo() {
+            try {
+                return new JSONObject().put("ok", true).put("data",
+                        new JSONObject().put("limitGb", cacheLimitGb).put("bytes", dirSize(cacheDir))).toString();
+            } catch (Exception e) {
+                return errJson(e.getMessage());
+            }
+        }
+
+        @JavascriptInterface
+        public String setCacheLimit(String jsonArgs) {
+            try {
+                JSONObject o = new JSONObject(jsonArgs);
+                cacheLimitGb = Math.max(0, o.optInt("limitGb", 0));
+                prefs.edit().putInt(KEY_CACHE_GB, cacheLimitGb).apply();
+                if (cacheLimitGb == 0 && activeHandle == null) deleteDir(cacheDir);
+                else if (cacheLimitGb > 0) pruneCache(null);
+                return cacheInfo();
+            } catch (Exception e) {
+                return errJson(e.getMessage());
+            }
+        }
+
+        @JavascriptInterface
+        public String clearCache() {
+            if (activeHandle == null) deleteDir(cacheDir);
+            return cacheInfo();
+        }
+
+        @JavascriptInterface
+        public void debridTestAsync(String jsonArgs, String cbId) {
+            bg.execute(() -> {
+                String res;
+                try {
+                    JSONObject o = new JSONObject(jsonArgs);
+                    JSONObject info = testAndroidDebrid(o.optString("provider", ""), o.optString("apiKey", ""));
+                    res = new JSONObject().put("ok", true).put("data", info).toString();
+                } catch (Exception e) {
+                    res = errJson(e.getMessage());
+                }
+                sendCb(cbId, res);
+            });
+        }
+
+        @JavascriptInterface
+        public void debridCheckAsync(String jsonArgs, String cbId) {
+            bg.execute(() -> {
+                String res;
+                try {
+                    JSONObject o = new JSONObject(jsonArgs);
+                    JSONObject map = checkAndroidDebridInstant(o.optString("provider", ""), o.optString("apiKey", ""), o.optJSONArray("hashes"));
+                    res = new JSONObject().put("ok", true).put("data", map).toString();
+                } catch (Exception e) {
+                    res = errJson(e.getMessage());
+                }
+                sendCb(cbId, res);
+            });
         }
 
         @JavascriptInterface
@@ -698,7 +935,162 @@ public class MainActivity extends Activity {
         catch (Exception e) { return "{\"ok\":false,\"error\":\"Error\"}"; }
     }
 
-    // ---------- Native Torrent Engine (libtorrent4j) ----------
+    // ---------- Android Debrid Support (Real-Debrid / TorBox) ----------
+
+    private JSONObject testAndroidDebrid(String provider, String apiKey) throws Exception {
+        if (apiKey == null || apiKey.trim().isEmpty()) throw new Exception("API key is empty.");
+        String key = apiKey.trim();
+        if ("realdebrid".equals(provider)) {
+            JSONObject u = new JSONObject(httpGetAuth("https://api.real-debrid.com/rest/1.0/user", key));
+            return new JSONObject().put("provider", "realdebrid")
+                    .put("username", u.optString("username", u.optString("email", "Connected")))
+                    .put("plan", u.optString("type", "premium"));
+        } else if ("torbox".equals(provider)) {
+            JSONObject r = new JSONObject(httpGetAuth("https://api.torbox.app/v1/api/user/me?settings=false", key));
+            JSONObject d = r.optJSONObject("data") != null ? r.getJSONObject("data") : new JSONObject();
+            return new JSONObject().put("provider", "torbox")
+                    .put("username", d.optString("email", "Connected"))
+                    .put("plan", "Plan " + d.optInt("plan", 1));
+        }
+        throw new Exception("Unsupported Debrid provider.");
+    }
+
+    private JSONObject checkAndroidDebridInstant(String provider, String apiKey, JSONArray hashes) {
+        JSONObject out = new JSONObject();
+        if (apiKey == null || apiKey.trim().isEmpty() || hashes == null || hashes.length() == 0) return out;
+        String key = apiKey.trim();
+        List<String> list = new ArrayList<>();
+        for (int i = 0; i < hashes.length() && list.size() < 40; i++) {
+            String h = hashes.optString(i, "").toLowerCase(Locale.US);
+            if (h.matches("[a-f0-9]{40}")) list.add(h);
+        }
+        if (list.isEmpty()) return out;
+        try {
+            if ("realdebrid".equals(provider)) {
+                String joined = String.join("/", list);
+                JSONObject data = new JSONObject(httpGetAuth("https://api.real-debrid.com/rest/1.0/torrents/instantAvailability/" + joined, key));
+                for (String h : list) {
+                    JSONObject entry = data.optJSONObject(h);
+                    if (entry != null && entry.optJSONArray("rd") != null && entry.getJSONArray("rd").length() > 0) {
+                        out.put(h, true);
+                    }
+                }
+            } else if ("torbox".equals(provider)) {
+                String joined = String.join(",", list);
+                JSONObject data = new JSONObject(httpGetAuth("https://api.torbox.app/v1/api/torrents/checkcached?hash=" + URLEncoder.encode(joined, "UTF-8") + "&format=object", key));
+                JSONObject map = data.optJSONObject("data");
+                if (map != null) {
+                    Iterator<String> it = map.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        if (!map.isNull(k)) out.put(k.toLowerCase(Locale.US), true);
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private JSONObject resolveAndroidDebrid(String provider, String apiKey, String source) throws Exception {
+        String key = apiKey.trim();
+        if (!source.toLowerCase(Locale.US).startsWith("magnet:")) return null;
+        if ("realdebrid".equals(provider)) {
+            emitJsStatus("Sending to Real-Debrid...");
+            JSONObject added = new JSONObject(httpPostFormAuth("https://api.real-debrid.com/rest/1.0/torrents/addMagnet", key,
+                    "magnet=" + URLEncoder.encode(source, "UTF-8")));
+            String tid = added.optString("id", "");
+            if (tid.isEmpty()) throw new Exception("No torrent ID from Real-Debrid");
+            JSONObject info = new JSONObject(httpGetAuth("https://api.real-debrid.com/rest/1.0/torrents/info/" + tid, key));
+            JSONArray files = info.optJSONArray("files");
+            String fileSel = "all";
+            long bestBytes = -1;
+            if (files != null) {
+                for (int i = 0; i < files.length(); i++) {
+                    JSONObject f = files.getJSONObject(i);
+                    String p = f.optString("path", "").toLowerCase(Locale.US);
+                    if (p.matches(".*\\.(mp4|mkv|webm|avi|mov|m4v|ts)$") && f.optLong("bytes") > bestBytes) {
+                        bestBytes = f.optLong("bytes");
+                        fileSel = String.valueOf(f.optInt("id"));
+                    }
+                }
+            }
+            httpPostFormAuth("https://api.real-debrid.com/rest/1.0/torrents/selectFiles/" + tid, key, "files=" + fileSel);
+            for (int i = 0; i < 10; i++) {
+                info = new JSONObject(httpGetAuth("https://api.real-debrid.com/rest/1.0/torrents/info/" + tid, key));
+                if ("downloaded".equals(info.optString("status")) && info.optJSONArray("links") != null && info.getJSONArray("links").length() > 0) break;
+                Thread.sleep(1000);
+            }
+            JSONArray links = info.optJSONArray("links");
+            if (links == null || links.length() == 0) throw new Exception("Not cached on Real-Debrid");
+            JSONObject unres = new JSONObject(httpPostFormAuth("https://api.real-debrid.com/rest/1.0/unrestrict/link", key,
+                    "link=" + URLEncoder.encode(links.getString(0), "UTF-8")));
+            String dl = unres.optString("download", "");
+            if (dl.isEmpty()) throw new Exception("Unrestrict failed");
+            return new JSONObject()
+                    .put("name", unres.optString("filename", "Real-Debrid Stream"))
+                    .put("size", unres.optLong("filesize", 0))
+                    .put("duration", 0)
+                    .put("directUrl", dl)
+                    .put("fileUrl", dl)
+                    .put("streamUrl", dl)
+                    .put("downloadUrl", dl)
+                    .put("isDebrid", true)
+                    .put("modeLabel", "Real-Debrid HTTPS (Instant)")
+                    .put("audioTracks", new JSONArray())
+                    .put("subtitles", new JSONArray());
+        } else if ("torbox".equals(provider)) {
+            emitJsStatus("Sending to TorBox...");
+            JSONObject created = new JSONObject(httpPostFormAuth("https://api.torbox.app/v1/api/torrents/createtorrent", key,
+                    "magnet=" + URLEncoder.encode(source, "UTF-8") + "&seed=1&allow_zip=false"));
+            JSONObject cd = created.optJSONObject("data");
+            int tid = cd != null ? cd.optInt("torrent_id", cd.optInt("id", -1)) : -1;
+            if (tid < 0) throw new Exception("No torrent ID from TorBox");
+            JSONObject targetFile = null;
+            for (int i = 0; i < 10; i++) {
+                JSONObject list = new JSONObject(httpGetAuth("https://api.torbox.app/v1/api/torrents/mylist?id=" + tid + "&bypass_cache=true", key));
+                JSONObject item = list.optJSONObject("data");
+                if (item == null && list.optJSONArray("data") != null && list.getJSONArray("data").length() > 0) {
+                    item = list.getJSONArray("data").getJSONObject(0);
+                }
+                if (item != null && (item.optBoolean("download_finished") || item.optBoolean("cached"))) {
+                    JSONArray files = item.optJSONArray("files");
+                    long bestSz = -1;
+                    if (files != null) {
+                        for (int k = 0; k < files.length(); k++) {
+                            JSONObject f = files.getJSONObject(k);
+                            String fn = f.optString("name", f.optString("short_name", "")).toLowerCase(Locale.US);
+                            if (fn.matches(".*\\.(mp4|mkv|webm|avi|mov|m4v|ts)$") && f.optLong("size") > bestSz) {
+                                bestSz = f.optLong("size");
+                                targetFile = f;
+                            }
+                        }
+                    }
+                    if (targetFile != null) break;
+                }
+                Thread.sleep(1000);
+            }
+            if (targetFile == null) throw new Exception("Not cached on TorBox");
+            JSONObject dl = new JSONObject(httpGetAuth("https://api.torbox.app/v1/api/torrents/requestdl?token="
+                    + URLEncoder.encode(key, "UTF-8") + "&torrent_id=" + tid + "&file_id=" + targetFile.optInt("id") + "&zip_link=false", key));
+            String url = dl.optString("data", "");
+            if (url.isEmpty()) throw new Exception("TorBox link failed");
+            return new JSONObject()
+                    .put("name", targetFile.optString("short_name", "TorBox Stream"))
+                    .put("size", targetFile.optLong("size", 0))
+                    .put("duration", 0)
+                    .put("directUrl", url)
+                    .put("fileUrl", url)
+                    .put("streamUrl", url)
+                    .put("downloadUrl", url)
+                    .put("isDebrid", true)
+                    .put("modeLabel", "TorBox HTTPS (Instant)")
+                    .put("audioTracks", new JSONArray())
+                    .put("subtitles", new JSONArray());
+        }
+        return null;
+    }
+
+    // ---------- Native Torrent Engine (libtorrent4j + Foreground Service) ----------
 
     private synchronized void ensureLtSession() {
         if (ltSession == null) {
@@ -721,14 +1113,35 @@ public class MainActivity extends Activity {
         activeFirstPiece = 0;
         activeLastPiece = 0;
         activeSubFiles.clear();
-        deleteDir(cacheDir);
+        TorrentForegroundService.stop(this);
+        if (cacheLimitGb <= 0) deleteDir(cacheDir);
+        else pruneCache(null);
     }
 
-    private JSONObject startNativeTorrent(String source) throws Exception {
+    private JSONObject startNativeTorrent(String source, String title, JSONObject debrid) throws Exception {
         int sid = ++streamSessionId;
         stopNativeTorrent();
+        activeStreamTitle = (title != null && !title.isEmpty()) ? title : "StreamLite";
+
+        // Optional Debrid instant HTTPS stream
+        if (debrid != null) {
+            String prov = debrid.optString("provider", "none");
+            String key = debrid.optString("apiKey", "");
+            if (!"none".equals(prov) && !key.isEmpty()) {
+                try {
+                    JSONObject res = resolveAndroidDebrid(prov, key, source);
+                    if (sid != streamSessionId) throw new Exception("Cancelled");
+                    if (res != null) return res;
+                } catch (Exception e) {
+                    if (sid != streamSessionId) throw new Exception("Cancelled");
+                    emitJsStatus("Debrid fallback — switching to P2P...");
+                }
+            }
+        }
+
         if (!cacheDir.exists()) cacheDir.mkdirs();
         ensureLtSession();
+        TorrentForegroundService.start(this, activeStreamTitle, "Connecting to peers...");
 
         if (source.toLowerCase(Locale.US).startsWith("magnet:") && !source.contains("&tr=")) {
             source = source + EXTRA_TRACKERS;
@@ -743,6 +1156,7 @@ public class MainActivity extends Activity {
         }
         if (sid != streamSessionId) throw new Exception("Cancelled");
         if (torrentBytes == null || torrentBytes.length == 0) {
+            TorrentForegroundService.stop(this);
             throw new Exception("No peers responded. Try another stream with more seeders.");
         }
 
@@ -762,12 +1176,18 @@ public class MainActivity extends Activity {
                 subIndices.add(i);
             }
         }
-        if (bestIdx < 0) throw new Exception("No playable video file found in this torrent.");
+        if (bestIdx < 0) {
+            TorrentForegroundService.stop(this);
+            throw new Exception("No playable video file found in this torrent.");
+        }
 
         prios[bestIdx] = Priority.TOP_PRIORITY;
         for (int sIdx : subIndices) prios[sIdx] = Priority.TOP_PRIORITY;
 
-        ltSession.download(ti, cacheDir, null, prios, null, TorrentFlags.SEQUENTIAL_DOWNLOAD);
+        File targetDir = cacheLimitGb > 0 ? new File(cacheDir, ti.infoHash().toHex().substring(0, 16)) : cacheDir;
+        if (!targetDir.exists()) targetDir.mkdirs();
+
+        ltSession.download(ti, targetDir, null, prios, null, TorrentFlags.SEQUENTIAL_DOWNLOAD);
         TorrentHandle th = ltSession.find(ti.infoHash());
         activeHandle = th;
 
@@ -779,7 +1199,7 @@ public class MainActivity extends Activity {
         activeFirstPiece = firstPiece;
         activeLastPiece = lastPiece;
         activeVideoSize = bestSize;
-        activeVideoFile = new File(cacheDir, ti.files().filePath(bestIdx));
+        activeVideoFile = new File(targetDir, ti.files().filePath(bestIdx));
 
         if (th != null) {
             th.resume();
@@ -797,7 +1217,7 @@ public class MainActivity extends Activity {
         JSONArray subArr = new JSONArray();
         for (int i = 0; i < subIndices.size(); i++) {
             int sIdx = subIndices.get(i);
-            File sf = new File(cacheDir, ti.files().filePath(sIdx));
+            File sf = new File(targetDir, ti.files().filePath(sIdx));
             activeSubFiles.add(sf);
             subArr.put(new JSONObject()
                     .put("id", "tor_" + i)
@@ -981,6 +1401,38 @@ public class MainActivity extends Activity {
 
     // ---------- Helpers ----------
 
+    private String fmtSpeed(int bytesPerSec) {
+        if (bytesPerSec < 1024) return bytesPerSec + " B/s";
+        if (bytesPerSec < 1024 * 1024) return String.format(Locale.US, "%.0f KB/s", bytesPerSec / 1024.0);
+        return String.format(Locale.US, "%.2f MB/s", bytesPerSec / (1024.0 * 1024.0));
+    }
+
+    private long dirSize(File dir) {
+        if (dir == null || !dir.exists()) return 0;
+        if (dir.isFile()) return dir.length();
+        long sum = 0;
+        File[] files = dir.listFiles();
+        if (files != null) for (File f : files) sum += dirSize(f);
+        return sum;
+    }
+
+    private void pruneCache(String keepName) {
+        if (cacheLimitGb <= 0 || cacheDir == null || !cacheDir.exists()) return;
+        long maxBytes = (long) cacheLimitGb * 1024L * 1024L * 1024L;
+        File[] entries = cacheDir.listFiles();
+        if (entries == null) return;
+        long total = dirSize(cacheDir);
+        if (total <= maxBytes) return;
+        Arrays.sort(entries, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        for (File e : entries) {
+            if (total <= maxBytes) break;
+            if (keepName != null && keepName.equals(e.getName())) continue;
+            long sz = dirSize(e);
+            deleteDir(e);
+            total -= sz;
+        }
+    }
+
     private String readSubAsVtt(File f) throws Exception {
         byte[] b = java.nio.file.Files.readAllBytes(f.toPath());
         String s = new String(b, StandardCharsets.UTF_8);
@@ -995,11 +1447,49 @@ public class MainActivity extends Activity {
         return new String(httpGetBytes(urlStr), StandardCharsets.UTF_8);
     }
 
+    private String httpGetAuth(String urlStr, String token) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(12000);
+        c.setRequestProperty("Authorization", "Bearer " + token);
+        c.setRequestProperty("User-Agent", "StreamLite/2.0");
+        try (InputStream in = c.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toString("UTF-8");
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private String httpPostFormAuth(String urlStr, String token, String formBody) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(15000);
+        c.setRequestProperty("Authorization", "Bearer " + token);
+        c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+        c.setRequestProperty("User-Agent", "StreamLite/2.0");
+        try (OutputStream os = c.getOutputStream()) {
+            os.write(formBody.getBytes(StandardCharsets.UTF_8));
+        }
+        try (InputStream in = c.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toString("UTF-8");
+        } finally {
+            c.disconnect();
+        }
+    }
+
     private byte[] httpGetBytes(String urlStr) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
         c.setConnectTimeout(10000);
         c.setReadTimeout(12000);
-        c.setRequestProperty("User-Agent", "StreamLite/1.2");
+        c.setRequestProperty("User-Agent", "StreamLite/2.0");
         try (InputStream in = c.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
             byte[] buf = new byte[8192];
             int n;
@@ -1017,7 +1507,7 @@ public class MainActivity extends Activity {
         c.setConnectTimeout(10000);
         c.setReadTimeout(12000);
         c.setRequestProperty("Content-Type", "application/json");
-        c.setRequestProperty("User-Agent", "StreamLite/1.2");
+        c.setRequestProperty("User-Agent", "StreamLite/2.0");
         try (OutputStream os = c.getOutputStream()) {
             os.write(body.getBytes(StandardCharsets.UTF_8));
         }
@@ -1063,6 +1553,24 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (exoPlayer != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                if (exoPlayer.isPlaying()) exoPlayer.pause(); else exoPlayer.play();
+                return true;
+            } else if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+                exoPlayer.seekTo(exoPlayer.getCurrentPosition() + 10000);
+                return true;
+            } else if (code == KeyEvent.KEYCODE_MEDIA_REWIND) {
+                exoPlayer.seekTo(Math.max(0, exoPlayer.getCurrentPosition() - 10000));
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
     public void onBackPressed() {
         if (nativePlayerWrap != null) {
             closeExoPlayer(true);
@@ -1098,11 +1606,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         running = false;
+        TorrentForegroundService.setOnStopCallback(null);
         closeExoPlayer(false);
         stopNativeTorrent();
         if (ltSession != null) try { ltSession.stop(); } catch (Exception ignored) { }
         if (httpServer != null) try { httpServer.close(); } catch (Exception ignored) { }
         destroyWeb();
+        ticker.shutdownNow();
         bg.shutdownNow();
         super.onDestroy();
     }

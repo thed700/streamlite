@@ -5,6 +5,8 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { searchOnline, fetchSubtitleVtt } = require('./subtitles');
+const { testDebrid, checkInstant } = require('./debrid');
+const { checkForUpdates } = require('./updater');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -14,11 +16,12 @@ const MIME = {
 const COOKIE = 'sl_token';
 
 class Remote {
-  constructor({ engine, providers, rendererDir, configPath }) {
+  constructor({ engine, providers, rendererDir, configPath, appVersion = '2.0.0' }) {
     this.engine = engine;
     this.providers = providers;
     this.rendererDir = rendererDir;
     this.configPath = configPath;
+    this.appVersion = appVersion;
     this.server = null;
     this.clients = new Set();
     this.cfg = { enabled: false, port: 8765, token: '' };
@@ -113,7 +116,13 @@ class Remote {
   }
 
   _rewrite(data) {
-    const p = (u) => { if (!u) return u; const x = new URL(u); return x.pathname + x.search; };
+    if (data && data.isDebrid) return data;
+    const p = (u) => {
+      if (!u) return u;
+      if (/^https:\/\//i.test(u)) return u;
+      const x = new URL(u);
+      return x.pathname + x.search;
+    };
     const subtitles = Array.isArray(data.subtitles)
       ? data.subtitles.map((s) => ({ ...s, url: p(s.url) }))
       : [];
@@ -182,13 +191,17 @@ class Remote {
     };
     try {
       if (pathname === '/api/providers' && req.method === 'GET') return reply({ ok: true, data: this.providers.list() });
+      if (pathname === '/api/version' && req.method === 'GET') return reply({ ok: true, data: this.appVersion });
+      if (pathname === '/api/update/check' && req.method === 'GET') {
+        return reply({ ok: true, data: await checkForUpdates(this.appVersion) });
+      }
       if (req.method !== 'POST') return reply({ ok: false, error: 'Not found' }, 404);
       const body = await this._readJson(req);
       if (pathname === '/api/search') {
         return reply({ ok: true, data: await this.providers.search(String(body.provider || 'all'), String(body.query || '')) });
       }
       if (pathname === '/api/start') {
-        const data = await this.engine.start({ source: body.source, hw: body.hw || 'auto' });
+        const data = await this.engine.start({ source: body.source, hw: body.hw || 'auto', debrid: body.debrid || null });
         return reply({ ok: true, data: this._rewrite(data) });
       }
       if (pathname === '/api/stop') {
@@ -200,6 +213,12 @@ class Remote {
       }
       if (pathname === '/api/subtitles/fetch') {
         return reply({ ok: true, data: await fetchSubtitleVtt(String(body.url || '')) });
+      }
+      if (pathname === '/api/debrid/test') {
+        return reply({ ok: true, data: await testDebrid(body) });
+      }
+      if (pathname === '/api/debrid/check') {
+        return reply({ ok: true, data: await checkInstant(body) });
       }
       return reply({ ok: false, error: 'Not found' }, 404);
     } catch (err) {

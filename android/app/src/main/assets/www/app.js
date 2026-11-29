@@ -25,21 +25,40 @@ const fmtDurShort = (s) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return h ? `${h}h ${m}m` : `${m}m`;
 };
+const pad2 = (n) => String(n).padStart(2, '0');
+const extractInfoHash = (it) => {
+  if (!it) return null;
+  if (it.infoHash && /^[a-f0-9]{40}$/i.test(it.infoHash)) return it.infoHash.toLowerCase();
+  const m = /btih:([a-f0-9]{40})/i.exec(it.link || '');
+  return m ? m[1].toLowerCase() : null;
+};
 
 /* ---------- Settings & Preferences ---------- */
 const PREFS_KEY = 'sl_prefs_v1';
 let prefs = {
   zoom: '1',
   showHero: true,
+  autoNext: true,
   subSize: 'm',
   subColor: '#ffffff',
   subBg: 'soft',
   subBold: true,
   seekStep: 10,
   pauseMin: false,
+  cacheLimitGb: 0,
+  discordRpc: false,
+  debridProvider: 'none',
+  debridKey: '',
   hw: localStorage.getItem('hw') || 'auto'
 };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREFS_KEY) || '{}')); } catch { /* ignore */ }
+
+function activeDebridConfig() {
+  if (prefs.debridProvider && prefs.debridProvider !== 'none' && prefs.debridKey && prefs.debridKey.trim()) {
+    return { provider: prefs.debridProvider, apiKey: prefs.debridKey.trim() };
+  }
+  return null;
+}
 
 function savePrefs() {
   localStorage.setItem('hw', prefs.hw);
@@ -65,20 +84,28 @@ function applyPrefs() {
 
   $('#setZoom').value = prefs.zoom;
   $('#setShowHero').checked = prefs.showHero;
+  $('#setAutoNext').checked = prefs.autoNext !== false;
   $('#setSubSize').value = prefs.subSize;
   $('#setSubColor').value = prefs.subColor;
   $('#setSubBg').value = prefs.subBg;
   $('#setSubBold').checked = prefs.subBold;
   $('#setSeekStep').value = String(prefs.seekStep);
   $('#setPauseMin').checked = prefs.pauseMin;
+  $('#setCacheLimit').value = String(prefs.cacheLimitGb || 0);
+  $('#setDiscordRpc').checked = !!prefs.discordRpc;
+  $('#setDebridProvider').value = prefs.debridProvider || 'none';
+  $('#setDebridKey').value = prefs.debridKey || '';
   $('#hw').value = prefs.hw;
+
+  if (!api.isDesktop) $('#discordSettingRow').classList.add('hidden');
 
   document.querySelectorAll('.cc-sz').forEach((b) => b.classList.toggle('active', b.dataset.sz === prefs.subSize));
   document.querySelectorAll('.cc-bg').forEach((b) => b.classList.toggle('active', b.dataset.bg === prefs.subBg));
 }
 
 $('#setZoom').addEventListener('change', (e) => { prefs.zoom = e.target.value; savePrefs(); });
-$('#setShowHero').addEventListener('change', (e) => { prefs.showHero = e.target.checked; savePrefs(); if (currentTab !== 'search') renderCatalogView(); });
+$('#setShowHero').addEventListener('change', (e) => { prefs.showHero = e.target.checked; savePrefs(); if (['home', 'movies', 'series'].includes(currentTab)) renderCatalogView(); });
+$('#setAutoNext').addEventListener('change', (e) => { prefs.autoNext = e.target.checked; savePrefs(); });
 $('#setSubSize').addEventListener('change', (e) => { prefs.subSize = e.target.value; savePrefs(); });
 $('#setSubColor').addEventListener('change', (e) => { prefs.subColor = e.target.value; savePrefs(); });
 $('#setSubBg').addEventListener('change', (e) => { prefs.subBg = e.target.value; savePrefs(); });
@@ -87,10 +114,91 @@ $('#setSeekStep').addEventListener('change', (e) => { prefs.seekStep = Number(e.
 $('#setPauseMin').addEventListener('change', (e) => { prefs.pauseMin = e.target.checked; savePrefs(); });
 $('#hw').addEventListener('change', (e) => { prefs.hw = e.target.value; savePrefs(); });
 
+$('#setCacheLimit').addEventListener('change', async (e) => {
+  prefs.cacheLimitGb = Number(e.target.value) || 0;
+  savePrefs();
+  if (api.cacheSet) {
+    const r = await api.cacheSet(prefs.cacheLimitGb);
+    if (r.ok && r.data) $('#cacheUsageText').textContent = fmtSize(r.data.bytes || 0);
+  }
+});
+
+$('#clearCacheBtn').addEventListener('click', async () => {
+  if (!api.cacheClear) return;
+  const r = await api.cacheClear();
+  if (r.ok && r.data) {
+    $('#cacheUsageText').textContent = fmtSize(r.data.bytes || 0);
+    toast('Cache cleared.');
+  }
+});
+
+$('#setDiscordRpc').addEventListener('change', async (e) => {
+  prefs.discordRpc = e.target.checked;
+  savePrefs();
+  if (api.discordSet) await api.discordSet(prefs.discordRpc);
+});
+
+$('#setDebridProvider').addEventListener('change', (e) => {
+  prefs.debridProvider = e.target.value;
+  savePrefs();
+  $('#debridStatus').textContent = prefs.debridProvider === 'none' ? 'Debrid disabled — using P2P WebTorrent.' : '';
+  $('#debridStatus').className = 'muted small';
+});
+
+$('#setDebridKey').addEventListener('input', (e) => {
+  prefs.debridKey = e.target.value.trim();
+  savePrefs();
+});
+
+$('#debridToggleVis').addEventListener('click', () => {
+  const inp = $('#setDebridKey');
+  const showing = inp.type === 'text';
+  inp.type = showing ? 'password' : 'text';
+  $('#debridToggleVis').textContent = showing ? 'Show' : 'Hide';
+});
+
+$('#debridTestBtn').addEventListener('click', async () => {
+  const provider = $('#setDebridProvider').value;
+  const apiKey = $('#setDebridKey').value.trim();
+  prefs.debridProvider = provider;
+  prefs.debridKey = apiKey;
+  savePrefs();
+
+  const st = $('#debridStatus');
+  if (provider === 'none') {
+    st.textContent = 'Debrid disabled — using P2P WebTorrent.';
+    st.className = 'muted small';
+    return;
+  }
+  if (!apiKey) {
+    st.textContent = 'Please paste your API key first.';
+    st.className = 'err small';
+    return;
+  }
+  st.textContent = 'Verifying API key…';
+  st.className = 'muted small';
+  const r = await api.debridTest({ provider, apiKey });
+  if (r.ok && r.data) {
+    st.textContent = `Connected as ${r.data.username} (${r.data.plan})`;
+    st.className = 'good small';
+    toast('Debrid connected!');
+  } else {
+    st.textContent = 'Connection failed: ' + (r.error || 'Invalid key');
+    st.className = 'err small';
+  }
+});
+
+async function refreshCacheUsage() {
+  if (!api.cacheInfo) return;
+  const r = await api.cacheInfo();
+  if (r.ok && r.data) $('#cacheUsageText').textContent = fmtSize(r.data.bytes || 0);
+}
+
 document.querySelectorAll('.snav-btn').forEach((b) => {
   b.addEventListener('click', () => {
     document.querySelectorAll('.snav-btn').forEach((x) => x.classList.toggle('active', x === b));
     document.querySelectorAll('.ssec').forEach((s) => s.classList.toggle('hidden', s.id !== 'ssec-' + b.dataset.ssec));
+    if (b.dataset.ssec === 'playback') refreshCacheUsage();
   });
 });
 
@@ -98,6 +206,111 @@ document.addEventListener('visibilitychange', () => {
   if (prefs.pauseMin && document.hidden && !v.paused && !$('#player').classList.contains('hidden')) {
     v.pause();
   }
+});
+
+/* ---------- Automatic GitHub Releases Update Checker ---------- */
+let latestUpdateUrl = '';
+
+async function runUpdateCheck(manual) {
+  if (!api.checkUpdate) return;
+  const statusEl = $('#updateStatusText');
+  if (manual && statusEl) statusEl.textContent = 'Checking GitHub Releases…';
+  const r = await api.checkUpdate();
+  if (!r.ok || !r.data) {
+    if (manual && statusEl) statusEl.textContent = 'Could not check updates: ' + (r.error || 'Offline');
+    return;
+  }
+  const info = r.data;
+  if ($('#appVersionText')) $('#appVersionText').textContent = 'v' + info.currentVersion;
+  if (info.updateAvailable) {
+    latestUpdateUrl = info.releaseUrl;
+    $('#updateBannerText').textContent = `StreamLite v${info.latestVersion} is available (you have v${info.currentVersion}).`;
+    $('#updateBanner').classList.remove('hidden');
+    if (statusEl) statusEl.textContent = `Update available: v${info.latestVersion}`;
+  } else if (manual && statusEl) {
+    statusEl.textContent = `You are up to date (v${info.currentVersion}).`;
+    toast('StreamLite is up to date!');
+  }
+}
+
+$('#checkUpdateBtn').addEventListener('click', () => runUpdateCheck(true));
+$('#updateDownloadBtn').addEventListener('click', () => {
+  if (latestUpdateUrl && api.openExternal) api.openExternal(latestUpdateUrl);
+});
+$('#updateDismissBtn').addEventListener('click', () => $('#updateBanner').classList.add('hidden'));
+
+/* ---------- Watchlist / Library ---------- */
+const WATCHLIST_KEY = 'sl_watchlist_v1';
+let watchlist = [];
+let libraryFilter = 'all';
+try { watchlist = JSON.parse(localStorage.getItem(WATCHLIST_KEY) || '[]'); } catch { watchlist = []; }
+
+function saveWatchlist() {
+  try { localStorage.setItem(WATCHLIST_KEY, JSON.stringify(watchlist.slice(0, 200))); } catch { /* quota */ }
+}
+
+function itemKey(it) {
+  return (it && (it.id || it.name)) || '';
+}
+
+function isInWatchlist(it) {
+  const k = itemKey(it);
+  return !!k && watchlist.some((w) => itemKey(w) === k);
+}
+
+function toggleWatchlist(it) {
+  if (!it || !it.name) return false;
+  const k = itemKey(it);
+  const idx = watchlist.findIndex((w) => itemKey(w) === k);
+  if (idx >= 0) {
+    watchlist.splice(idx, 1);
+    saveWatchlist();
+    toast(`Removed "${it.name}" from Watchlist`, 2200);
+    return false;
+  }
+  watchlist.unshift({
+    id: it.id || '',
+    type: it.type || 'movie',
+    name: it.name,
+    poster: it.poster || '',
+    background: it.background || it.poster || '',
+    logo: it.logo || '',
+    year: it.year || '',
+    rating: it.rating || '',
+    runtime: it.runtime || '',
+    genres: it.genres || [],
+    description: it.description || '',
+    addedAt: Date.now()
+  });
+  saveWatchlist();
+  toast(`Added "${it.name}" to Watchlist`, 2200);
+  return true;
+}
+
+function updateWatchlistBtn(btn, saved, compact) {
+  if (!btn) return;
+  btn.classList.toggle('saved', !!saved);
+  const useEl = btn.querySelector('use');
+  if (useEl) useEl.setAttribute('href', saved ? '#i-bookmark-fill' : '#i-library');
+  const sp = btn.querySelector('span');
+  if (sp) sp.textContent = saved ? (compact ? 'In Watchlist' : 'In Watchlist') : (compact ? 'Watchlist' : 'Add to Watchlist');
+}
+
+function renderLibraryView() {
+  const grid = $('#libraryGrid');
+  grid.replaceChildren();
+  const list = watchlist.filter((it) => libraryFilter === 'all' || it.type === libraryFilter);
+  $('#libraryCount').textContent = watchlist.length ? `(${list.length})` : '';
+  $('#libraryEmpty').classList.toggle('hidden', list.length > 0);
+  list.forEach((it) => grid.append(makePosterCard(it, false, true)));
+}
+
+document.querySelectorAll('.lib-chip').forEach((b) => {
+  b.addEventListener('click', () => {
+    libraryFilter = b.dataset.lib || 'all';
+    document.querySelectorAll('.lib-chip').forEach((c) => c.setAttribute('aria-pressed', String(c === b)));
+    renderLibraryView();
+  });
 });
 
 /* ---------- Watch History & Continue Watching ---------- */
@@ -136,7 +349,7 @@ function recordHistory(meta, posSec, durSec) {
   saveHistoryList();
 }
 
-function makePosterCard(it, isContinue) {
+function makePosterCard(it, isContinue, showTypeBadge) {
   const card = el('button', 'poster-card');
   card.type = 'button';
   const wrap = el('div', 'poster-wrap');
@@ -146,6 +359,9 @@ function makePosterCard(it, isContinue) {
   img.alt = it.name;
   img.src = it.poster || '';
   wrap.append(img);
+  if (showTypeBadge && it.type) {
+    wrap.append(el('span', 'poster-badge', it.type === 'series' ? 'Series' : 'Movie'));
+  }
   if (isContinue) {
     const playCircle = el('div', 'cw-play');
     playCircle.innerHTML = '<svg class="i"><use href="#i-play"/></svg>';
@@ -169,7 +385,7 @@ function renderHistoryView() {
   const grid = $('#historyGrid');
   grid.replaceChildren();
   $('#historyEmpty').classList.toggle('hidden', watchHistory.length > 0);
-  watchHistory.forEach((h) => grid.append(makePosterCard(h, true)));
+  watchHistory.forEach((h) => grid.append(makePosterCard(h, true, false)));
 }
 
 $('#clearHistoryBtn').addEventListener('click', () => {
@@ -179,6 +395,157 @@ $('#clearHistoryBtn').addEventListener('click', () => {
   if (currentTab === 'home') renderCatalogView();
 });
 
+/* ---------- Release Calendar (Cinemeta Upcoming Episodes) ---------- */
+const calCache = new Map();
+
+async function fetchSeriesMetaCached(imdbId, force) {
+  const now = Date.now();
+  const mem = calCache.get(imdbId);
+  if (!force && mem && now - mem.ts < 30 * 60 * 1000) return mem.meta;
+  const lsKey = 'cal_meta_' + imdbId;
+  if (!force) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(lsKey) || 'null');
+      if (saved && now - saved.ts < 30 * 60 * 1000 && saved.meta) {
+        calCache.set(imdbId, saved);
+        return saved.meta;
+      }
+    } catch { /* ignore */ }
+  }
+  try {
+    const res = await fetch(`https://v3-cinemeta.strem.io/meta/series/${imdbId}.json`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json || !json.meta) return null;
+    const compact = {
+      id: imdbId,
+      name: json.meta.name,
+      poster: json.meta.poster || '',
+      background: json.meta.background || '',
+      videos: (json.meta.videos || []).map((ep) => ({
+        season: ep.season,
+        episode: ep.episode,
+        name: ep.name || ep.title || '',
+        released: ep.released || ''
+      }))
+    };
+    const entry = { ts: now, meta: compact };
+    calCache.set(imdbId, entry);
+    try { localStorage.setItem(lsKey, JSON.stringify(entry)); } catch { /* quota */ }
+    return compact;
+  } catch {
+    return null;
+  }
+}
+
+function formatRelDay(diffDays) {
+  if (diffDays === 0) return { label: 'Today', cls: 'today' };
+  if (diffDays === 1) return { label: 'Tomorrow', cls: '' };
+  if (diffDays > 1) return { label: `In ${diffDays} days`, cls: '' };
+  if (diffDays === -1) return { label: 'Yesterday', cls: 'past' };
+  return { label: `${Math.abs(diffDays)}d ago`, cls: 'past' };
+}
+
+async function renderCalendarView(force) {
+  const listEl = $('#calendarList');
+  const statusEl = $('#calendarStatus');
+  listEl.replaceChildren();
+
+  const seriesMap = new Map();
+  [...watchlist, ...watchHistory].forEach((it) => {
+    if (it && it.type === 'series' && it.id && /^tt\d+/.test(it.id) && !seriesMap.has(it.id)) {
+      seriesMap.set(it.id, it);
+    }
+  });
+
+  if (!seriesMap.size) {
+    statusEl.textContent = 'Add TV series to your Watchlist or watch a series to track upcoming episode air dates here.';
+    statusEl.classList.remove('hidden');
+    return;
+  }
+
+  statusEl.textContent = `Checking air dates for ${seriesMap.size} series…`;
+  statusEl.classList.remove('hidden');
+
+  const tracked = [...seriesMap.values()].slice(0, 25);
+  const metas = await Promise.all(tracked.map((s) => fetchSeriesMetaCached(s.id, force)));
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const todayMs = today.getTime();
+  const dayMs = 86400 * 1000;
+  const upcoming = [];
+  const recent = [];
+
+  metas.forEach((meta, idx) => {
+    if (!meta || !Array.isArray(meta.videos)) return;
+    const base = tracked[idx];
+    meta.videos.forEach((ep) => {
+      if (!ep.released || !ep.season) return;
+      const dt = new Date(ep.released);
+      if (isNaN(dt.getTime())) return;
+      const dMid = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
+      const diffDays = Math.round((dMid - todayMs) / dayMs);
+      const row = {
+        show: base,
+        season: Number(ep.season) || 1,
+        episode: Number(ep.episode) || 1,
+        epName: ep.name || `Episode ${ep.episode}`,
+        date: dt,
+        dateMs: dMid,
+        diffDays
+      };
+      if (diffDays >= 0 && diffDays <= 180) upcoming.push(row);
+      else if (diffDays < 0 && diffDays >= -14) recent.push(row);
+    });
+  });
+
+  upcoming.sort((a, b) => a.dateMs - b.dateMs || a.season - b.season || a.episode - b.episode);
+  recent.sort((a, b) => b.dateMs - a.dateMs || b.episode - a.episode);
+
+  if (!upcoming.length && !recent.length) {
+    statusEl.textContent = `No upcoming episodes scheduled in the next 6 months for your ${tracked.length} tracked series.`;
+    return;
+  }
+
+  statusEl.classList.add('hidden');
+  const addGroup = (title, items) => {
+    if (!items.length) return;
+    const grp = el('div');
+    grp.append(el('h3', 'cal-group-title', title));
+    const stack = el('div', 'cal-group-list');
+    items.slice(0, 40).forEach((r) => {
+      const btn = el('button', 'cal-item');
+      btn.type = 'button';
+      const img = el('img', 'cal-poster');
+      img.loading = 'lazy';
+      img.src = r.show.poster || '';
+      img.alt = r.show.name;
+      const info = el('div', 'cal-info');
+      info.append(
+        el('div', 'cal-show', r.show.name),
+        el('div', 'cal-ep', `S${pad2(r.season)}E${pad2(r.episode)} • ${r.epName}`)
+      );
+      const dateCol = el('div', 'cal-date');
+      const rel = formatRelDay(r.diffDays);
+      dateCol.append(
+        el('div', 'cal-pill ' + rel.cls, rel.label),
+        el('div', 'cal-day', r.date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))
+      );
+      btn.append(img, info, dateCol);
+      btn.addEventListener('click', () => openDetail({ ...r.show, season: r.season, episode: r.episode }));
+      stack.append(btn);
+    });
+    grp.append(stack);
+    listEl.append(grp);
+  };
+
+  addGroup('Upcoming Episodes', upcoming);
+  addGroup('Recently Aired (Last 14 Days)', recent);
+}
+
+$('#calendarRefreshBtn').addEventListener('click', () => renderCalendarView(true));
+
 /* ---------- Navigation ---------- */
 let currentTab = 'home';
 function switchTab(tab) {
@@ -187,17 +554,22 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-btn[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   $('#tabDiscover').classList.toggle('hidden', !['home', 'movies', 'series'].includes(tab));
   $('#tabSeeAll').classList.add('hidden');
+  $('#tabLibrary').classList.toggle('hidden', tab !== 'library');
+  $('#tabCalendar').classList.toggle('hidden', tab !== 'calendar');
   $('#tabHistory').classList.toggle('hidden', tab !== 'history');
   $('#tabSearch').classList.toggle('hidden', tab !== 'search');
   $('#tabSettings').classList.toggle('hidden', tab !== 'settings');
   if (['home', 'movies', 'series'].includes(tab)) renderCatalogView();
+  if (tab === 'library') renderLibraryView();
+  if (tab === 'calendar') renderCalendarView(false);
   if (tab === 'history') renderHistoryView();
+  if (tab === 'settings') refreshCacheUsage();
 }
 document.querySelectorAll('.nav-btn[data-tab]').forEach((b) => {
   b.addEventListener('click', () => switchTab(b.dataset.tab));
 });
 
-/* ---------- Rich Long Catalog Rows (Movies, Series, Anime, Cartoons, Horror, Action, Sci-Fi, Thriller, Comedy) ---------- */
+/* ---------- Rich Long Catalog Rows ---------- */
 const CATALOG_DEFS = [
   { id: 'pop_movies', type: 'movie', title: 'Popular - Movies', url: 'https://v3-cinemeta.strem.io/catalog/movie/top.json' },
   { id: 'pop_series', type: 'series', title: 'Popular - Series', url: 'https://v3-cinemeta.strem.io/catalog/series/top.json' },
@@ -251,7 +623,7 @@ function openSeeAll(title, items, isContinue) {
   $('#seeAllTitle').textContent = title;
   const grid = $('#seeAllGrid');
   grid.replaceChildren();
-  items.forEach((it) => grid.append(makePosterCard(it, isContinue)));
+  items.forEach((it) => grid.append(makePosterCard(it, isContinue, false)));
 }
 $('#seeAllBack').addEventListener('click', () => {
   $('#tabSeeAll').classList.add('hidden');
@@ -271,6 +643,12 @@ function renderCatalogView() {
     $('#heroMeta').textContent = [heroItem.year, heroItem.rating ? '★ ' + heroItem.rating : ''].filter(Boolean).join('  •  ');
     $('#heroDesc').textContent = heroItem.description || 'Choose your preferred quality, language, and subtitles.';
     $('#heroInfoBtn').onclick = () => openDetail(heroItem);
+    const hwBtn = $('#heroWatchlistBtn');
+    updateWatchlistBtn(hwBtn, isInWatchlist(heroItem), true);
+    hwBtn.onclick = () => {
+      const saved = toggleWatchlist(heroItem);
+      updateWatchlistBtn(hwBtn, saved, true);
+    };
     hero.classList.remove('hidden');
   } else {
     hero.classList.add('hidden');
@@ -279,7 +657,6 @@ function renderCatalogView() {
   const wrap = $('#catalogRows');
   wrap.replaceChildren();
 
-  // Continue Watching row at top of Home
   if (currentTab === 'home' && watchHistory.length) {
     const sec = el('section', 'cat-section');
     const head = el('div', 'cat-head');
@@ -289,7 +666,21 @@ function renderCatalogView() {
     see.addEventListener('click', () => switchTab('history'));
     head.append(see);
     const row = el('div', 'cat-row');
-    watchHistory.slice(0, 20).forEach((h) => row.append(makePosterCard(h, true)));
+    watchHistory.slice(0, 20).forEach((h) => row.append(makePosterCard(h, true, false)));
+    sec.append(head, row);
+    wrap.append(sec);
+  }
+
+  if (currentTab === 'home' && watchlist.length) {
+    const sec = el('section', 'cat-section');
+    const head = el('div', 'cat-head');
+    head.append(el('h2', null, 'My Watchlist'));
+    const see = el('button', 'seeall-btn', 'See All >');
+    see.type = 'button';
+    see.addEventListener('click', () => switchTab('library'));
+    head.append(see);
+    const row = el('div', 'cat-row');
+    watchlist.slice(0, 20).forEach((w) => row.append(makePosterCard(w, false, true)));
     sec.append(head, row);
     wrap.append(sec);
   }
@@ -305,7 +696,7 @@ function renderCatalogView() {
     see.addEventListener('click', () => openSeeAll(def.title, items, false));
     head.append(see);
     const row = el('div', 'cat-row');
-    items.forEach((it) => row.append(makePosterCard(it, false)));
+    items.forEach((it) => row.append(makePosterCard(it, false, false)));
     sec.append(head, row);
     wrap.append(sec);
   });
@@ -322,9 +713,12 @@ let detailStreamsRaw = [];
 let seriesEpisodes = [];
 let selectedSeason = 1;
 let selectedEpisode = 1;
+let detailSearchToken = 0;
 
 function renderDetailMeta(it) {
   $('#detailBg').style.backgroundImage = `url("${it.background || it.poster || ''}")`;
+  updateWatchlistBtn($('#detailWatchlistBtn'), isInWatchlist(it), false);
+
   const logoEl = $('#detailLogo');
   if (it.logo) {
     logoEl.src = it.logo;
@@ -353,13 +747,21 @@ function renderDetailMeta(it) {
     if (!Array.isArray(arr) || !arr.length) return;
     const row = el('div', 'fact-row');
     row.append(el('span', 'fact-lbl', label));
-    arr.slice(0, 4).forEach((v) => row.append(el('span', 'fact-chip', v)));
+    arr.slice(0, 4).forEach((val) => row.append(el('span', 'fact-chip', val)));
     facts.append(row);
   };
   addFact('Genres', it.genres);
   addFact('Cast', it.cast);
   addFact('Directors', it.director);
 }
+
+$('#detailWatchlistBtn').addEventListener('click', () => {
+  if (!detailItem) return;
+  const saved = toggleWatchlist(detailItem);
+  updateWatchlistBtn($('#detailWatchlistBtn'), saved, false);
+  if (currentTab === 'library') renderLibraryView();
+  if (currentTab === 'home') renderCatalogView();
+});
 
 function renderSeriesPicker() {
   const picker = $('#seriesPicker');
@@ -372,7 +774,7 @@ function renderSeriesPicker() {
   const bySeason = new Map();
   seriesEpisodes.forEach((ep) => {
     const s = Number(ep.season) || 1;
-    if (s === 0) return; // skip specials unless needed
+    if (s === 0) return;
     if (!bySeason.has(s)) bySeason.set(s, []);
     bySeason.get(s).push(ep);
   });
@@ -383,7 +785,6 @@ function renderSeriesPicker() {
   listBox.replaceChildren();
 
   if (!bySeason.size) {
-    // Fallback if Cinemeta has no episode list yet
     const sNums = [1, 2, 3, 4, 5];
     sNums.forEach((s) => {
       const b = el('button', 'season-pill' + (selectedSeason === s ? ' active' : ''), 'S' + s);
@@ -424,7 +825,7 @@ function renderSeriesPicker() {
     const row = el('button', 'ep-row' + (selectedEpisode === eNum ? ' active' : ''));
     row.type = 'button';
     row.append(
-      el('span', 'ep-num', `E${String(eNum).padStart(2, '0')}`),
+      el('span', 'ep-num', `E${pad2(eNum)}`),
       el('span', 'ep-name', ep.name || ep.title || `Episode ${eNum}`)
     );
     row.addEventListener('click', () => {
@@ -477,20 +878,30 @@ async function openDetail(item) {
 
 function renderDetailStreams() {
   const filter = $('#detailSourceFilter').value || 'all';
-  const list = detailStreamsRaw.filter((x) => filter === 'all' || (x.providerLabel || '').toLowerCase() === filter);
+  const list = detailStreamsRaw
+    .filter((x) => filter === 'all' || (x.providerLabel || '').toLowerCase() === filter)
+    .sort((a, b) => (b.debridCached ? 1 : 0) - (a.debridCached ? 1 : 0) || (b.seeders || 0) - (a.seeders || 0));
+
   const ul = $('#detailStreams');
   ul.replaceChildren();
   if (!list.length) {
     $('#detailStatus').textContent = 'No streams found';
     return;
   }
-  $('#detailStatus').textContent = `${list.length} streams`;
+  const cachedCount = list.filter((x) => x.debridCached).length;
+  $('#detailStatus').textContent = cachedCount ? `${list.length} streams (${cachedCount} ⚡ instant)` : `${list.length} streams`;
+
+  const debTag = prefs.debridProvider === 'realdebrid' ? '⚡ RD+' : prefs.debridProvider === 'torbox' ? '⚡ TB+' : '⚡ Instant';
+
   list.slice(0, 45).forEach((it) => {
     const btn = el('button', 'stream-card');
     btn.type = 'button';
     const info = el('div', 'stream-info');
     const qLabel = [it.providerLabel || 'Stream', it.quality && it.quality !== 'Unknown' ? it.quality : '', it.hdr || ''].filter(Boolean).join(' • ');
-    info.append(el('div', 'stream-head', qLabel));
+    const headEl = el('div', 'stream-head');
+    headEl.append(el('span', null, qLabel));
+    if (it.debridCached) headEl.append(el('span', 'debrid-badge', debTag));
+    info.append(headEl);
     info.append(el('div', 'stream-sub', it.title));
     const meta = el('div', 'stream-meta');
     if (it.seeders != null) meta.append(el('span', null, `👤 ${it.seeders}`));
@@ -509,10 +920,12 @@ function renderDetailStreams() {
         ...detailItem,
         season: detailItem.type === 'series' ? selectedSeason : null,
         episode: detailItem.type === 'series' ? selectedEpisode : null,
+        episodes: detailItem.type === 'series' ? [...seriesEpisodes] : [],
+        preferredQuality: it.quality || '',
         lastLink: it.link
       };
       const title = detailItem.type === 'series'
-        ? `${detailItem.name} • S${String(selectedSeason).padStart(2, '0')}E${String(selectedEpisode).padStart(2, '0')}`
+        ? `${detailItem.name} • S${pad2(selectedSeason)}E${pad2(selectedEpisode)}`
         : detailItem.name;
       play(it, title, playMeta);
     });
@@ -520,15 +933,33 @@ function renderDetailStreams() {
   });
 }
 
+async function annotateDebridCache(items, onDone) {
+  const deb = activeDebridConfig();
+  if (!deb || !api.debridCheck || !items.length) return;
+  const hashes = items.map(extractInfoHash).filter(Boolean);
+  if (!hashes.length) return;
+  const r = await api.debridCheck({ ...deb, hashes });
+  if (!r.ok || !r.data) return;
+  const map = r.data;
+  let changed = false;
+  items.forEach((it) => {
+    const h = extractInfoHash(it);
+    if (h && map[h]) { it.debridCached = true; changed = true; }
+  });
+  if (changed && onDone) onDone();
+}
+
 async function fetchDetailStreams() {
   if (!detailItem) return;
+  const token = ++detailSearchToken;
   const query = detailItem.type === 'series'
-    ? `${detailItem.name} S${String(selectedSeason).padStart(2, '0')}E${String(selectedEpisode).padStart(2, '0')}`
+    ? `${detailItem.name} S${pad2(selectedSeason)}E${pad2(selectedEpisode)}`
     : detailItem.name;
-  $('#detailStatus').textContent = `Searching…`;
+  $('#detailStatus').textContent = 'Searching…';
   $('#detailStreams').replaceChildren();
 
   const r = await api.search('all', query);
+  if (token !== detailSearchToken) return;
   if (!r.ok) { $('#detailStatus').textContent = 'Search failed'; return; }
   detailStreamsRaw = r.data.filter((x) => x.seeders == null || x.seeders >= 1);
   if (!detailStreamsRaw.length) {
@@ -549,6 +980,9 @@ async function fetchDetailStreams() {
   });
 
   renderDetailStreams();
+  annotateDebridCache(detailStreamsRaw, () => {
+    if (token === detailSearchToken) renderDetailStreams();
+  });
 }
 
 $('#detailSourceFilter').addEventListener('change', renderDetailStreams);
@@ -573,7 +1007,7 @@ QUALITIES.forEach((q) => {
   b.setAttribute('aria-pressed', String(q === qualityFilter));
   b.addEventListener('click', () => {
     qualityFilter = q;
-    document.querySelectorAll('.chip').forEach((c, i) => c.setAttribute('aria-pressed', String(QUALITIES[i] === q)));
+    document.querySelectorAll('#qualityChips .chip').forEach((c, i) => c.setAttribute('aria-pressed', String(QUALITIES[i] === q)));
     render();
   });
   $('#qualityChips').append(b);
@@ -610,6 +1044,9 @@ $('#searchForm').addEventListener('submit', async (e) => {
   results = r.data;
   hasSearched = true;
   render();
+  annotateDebridCache(results, () => {
+    if (token === searchToken) render();
+  });
 });
 
 function render(skipNotice) {
@@ -618,9 +1055,10 @@ function render(skipNotice) {
   const list = results
     .filter((r) => (qualityFilter === 'all' || r.quality === qualityFilter) && (r.seeders == null || r.seeders >= min))
     .sort((a, b) =>
-      sort === 'size' ? b.size - a.size :
-      sort === 'quality' ? (RANK[b.quality] || 0) - (RANK[a.quality] || 0) || (b.seeders || 0) - (a.seeders || 0) :
-      (b.seeders || 0) - (a.seeders || 0));
+      (b.debridCached ? 1 : 0) - (a.debridCached ? 1 : 0) ||
+      (sort === 'size' ? b.size - a.size :
+       sort === 'quality' ? (RANK[b.quality] || 0) - (RANK[a.quality] || 0) || (b.seeders || 0) - (a.seeders || 0) :
+       (b.seeders || 0) - (a.seeders || 0)));
 
   const ul = $('#results');
   ul.replaceChildren();
@@ -630,12 +1068,15 @@ function render(skipNotice) {
     else setNotice(list.length + ' releases found');
   }
 
+  const debTag = prefs.debridProvider === 'realdebrid' ? '⚡ RD+' : prefs.debridProvider === 'torbox' ? '⚡ TB+' : '⚡ Instant';
+
   list.forEach((it) => {
     const li = el('li', 'row item');
     const main = el('div');
     const title = el('div', 'title', it.title);
     title.title = it.title;
     const tags = el('div', 'tags');
+    if (it.debridCached) tags.append(el('span', 'debrid-badge', debTag));
     if (it.providerLabel) tags.append(el('span', 'tag src', it.providerLabel));
     const langs = Array.isArray(it.languages) && it.languages.length ? it.languages : ['EN'];
     tags.append(el('span', 'tag src', '🌐 ' + langs.join('/')));
@@ -750,7 +1191,7 @@ if (window.StreamLiteAndroid || window.StreamLiteNative) {
   });
 }
 
-/* ---------- Captions & Subtitles Engine (with Duration & Line Count) ---------- */
+/* ---------- Captions & Subtitles Engine ---------- */
 let subTracks = [];
 let activeSubId = 'off';
 let activeCues = [];
@@ -896,7 +1337,7 @@ $('#ccOnlineBtn').addEventListener('click', async () => {
   });
 });
 
-/* ---------- Player ---------- */
+/* ---------- Player & Up Next Auto-Play ---------- */
 const v = $('#video');
 const stage = $('#stage');
 let S = null;
@@ -907,6 +1348,90 @@ let lastStats = null;
 let idleTimer = null;
 let connectStart = 0;
 let lastHistSave = 0;
+
+let upNextCandidate = null;
+let upNextDismissed = false;
+let upNextTriggered = false;
+
+function computeNextEpisode(meta) {
+  if (!meta || meta.type !== 'series' || !meta.season || !meta.episode) return null;
+  const eps = Array.isArray(meta.episodes) ? meta.episodes.filter((e) => Number(e.season) > 0) : [];
+  if (eps.length) {
+    const sorted = [...eps].sort((a, b) => (Number(a.season) - Number(b.season)) || (Number(a.episode) - Number(b.episode)));
+    const idx = sorted.findIndex((e) => Number(e.season) === Number(meta.season) && Number(e.episode) === Number(meta.episode));
+    if (idx >= 0 && idx + 1 < sorted.length) {
+      const nxt = sorted[idx + 1];
+      return {
+        season: Number(nxt.season),
+        episode: Number(nxt.episode),
+        title: nxt.name || nxt.title || `Episode ${nxt.episode}`
+      };
+    }
+    return null;
+  }
+  return {
+    season: Number(meta.season),
+    episode: Number(meta.episode) + 1,
+    title: `Episode ${Number(meta.episode) + 1}`
+  };
+}
+
+function hideUpNext() {
+  $('#upNextOverlay').classList.add('hidden');
+}
+
+async function playNextEpisode() {
+  if (!upNextCandidate || !currentPlayMeta || upNextTriggered) return;
+  upNextTriggered = true;
+  hideUpNext();
+  const nxt = upNextCandidate;
+  const code = `S${pad2(nxt.season)}E${pad2(nxt.episode)}`;
+  const query = `${currentPlayMeta.name} ${code}`;
+  setOverlay(`Loading next episode: ${code}…`);
+
+  const r = await api.search('all', query);
+  if (!r.ok || !r.data || !r.data.length) {
+    setOverlay(`Could not find streams for ${code}.`, true);
+    return;
+  }
+  let candidates = r.data.filter((x) => x.seeders == null || x.seeders >= 1);
+  if (!candidates.length) candidates = r.data;
+
+  const deb = activeDebridConfig();
+  if (deb && api.debridCheck) {
+    const hashes = candidates.slice(0, 20).map(extractInfoHash).filter(Boolean);
+    const cr = hashes.length ? await api.debridCheck({ ...deb, hashes }) : null;
+    if (cr && cr.ok && cr.data) {
+      candidates.forEach((c) => {
+        const h = extractInfoHash(c);
+        if (h && cr.data[h]) c.debridCached = true;
+      });
+    }
+  }
+
+  const prefQ = currentPlayMeta.preferredQuality || '';
+  candidates.sort((a, b) =>
+    (b.debridCached ? 1 : 0) - (a.debridCached ? 1 : 0) ||
+    (prefQ && a.quality === prefQ ? -1 : 0) - (prefQ && b.quality === prefQ ? -1 : 0) ||
+    (b.seeders || 0) - (a.seeders || 0)
+  );
+  const chosen = candidates[0];
+  const nextMeta = {
+    ...currentPlayMeta,
+    season: nxt.season,
+    episode: nxt.episode,
+    position: 0,
+    duration: 0,
+    lastLink: chosen.link
+  };
+  play(chosen, `${currentPlayMeta.name} • ${code}`, nextMeta);
+}
+
+$('#upNextPlay').addEventListener('click', () => playNextEpisode());
+$('#upNextCancel').addEventListener('click', () => {
+  upNextDismissed = true;
+  hideUpNext();
+});
 
 const showView = (name) => {
   $('#browse').classList.toggle('hidden', name !== 'browse');
@@ -944,6 +1469,11 @@ async function play(item, friendlyTitle, playMeta) {
   const token = ++playToken;
   S = null;
   currentPlayMeta = playMeta || { name: friendlyTitle || item.title, lastLink: item.link };
+  upNextCandidate = computeNextEpisode(currentPlayMeta);
+  upNextDismissed = false;
+  upNextTriggered = false;
+  hideUpNext();
+
   lastStats = null;
   subTracks = [];
   activeSubId = 'off';
@@ -955,30 +1485,42 @@ async function play(item, friendlyTitle, playMeta) {
   $('#subOverlay').classList.add('hidden');
   connectStart = Date.now();
   showView('player');
-  $('#nowTitle').textContent = friendlyTitle || item.title;
+  const displayTitle = friendlyTitle || item.title;
+  $('#nowTitle').textContent = displayTitle;
   $('#modeBadge').classList.add('hidden');
   $('#vlcBtn').classList.add('hidden');
+  $('#castBtn').classList.add('hidden');
   $('#audioSel').classList.add('hidden');
   $('#statsBox').classList.add('hidden');
   $('#seek').disabled = true;
   updateUi();
-  setOverlay('Connecting to peers…');
+
+  const deb = activeDebridConfig();
+  setOverlay(deb ? `Connecting via ${deb.provider === 'realdebrid' ? 'Real-Debrid' : 'TorBox'}…` : 'Connecting to peers…');
   updateOverlayDetail();
 
   recordHistory(currentPlayMeta, currentPlayMeta.position || 0, currentPlayMeta.duration || 0);
 
-  const r = await api.start({ source: item.link, hw: prefs.hw });
+  const r = await api.start({ source: item.link, hw: prefs.hw, debrid: deb, title: displayTitle });
   if (token !== playToken) return;
   if (!r.ok) { setOverlay(r.error, true); return; }
 
   S = {
     ...r.data,
-    searchTitle: friendlyTitle || item.title,
+    searchTitle: displayTitle,
     streamQuality: r.data.resolution || (item.quality && item.quality !== 'Unknown' ? item.quality : ''),
     offset: 0,
     audioIndex: 0,
     mode: r.data.directUrl ? 'direct' : 'stream'
   };
+
+  if (api.isDesktop && prefs.discordRpc && api.discordUpdate) {
+    api.discordUpdate({
+      title: displayTitle,
+      state: [S.streamQuality, S.isDebrid ? 'Debrid HTTPS' : 'Streaming'].filter(Boolean).join(' • '),
+      startTimestamp: Date.now()
+    });
+  }
 
   subTracks = Array.isArray(S.subtitles) ? [...S.subtitles] : [];
   renderCcTracks();
@@ -998,12 +1540,15 @@ async function play(item, friendlyTitle, playMeta) {
   if ((api.isDesktop || api.isAndroidStandalone) && S.fileUrl) {
     $('#vlcBtn').classList.remove('hidden');
   }
+  if (api.isAndroidStandalone && S.fileUrl) {
+    $('#castBtn').classList.remove('hidden');
+  }
 
   if (api.isAndroidStandalone && window.StreamLiteNative && window.StreamLiteNative.playNative && S.fileUrl) {
     setOverlay(null);
     window.StreamLiteNative.playNative(JSON.stringify({
       url: S.fileUrl,
-      title: $('#nowTitle').textContent,
+      title: displayTitle,
       quality: S.streamQuality || '',
       subtitles: subTracks
     }));
@@ -1028,9 +1573,15 @@ $('#vlcBtn').addEventListener('click', async () => {
   else toast('Opened stream in ' + (r.data && r.data.launched ? r.data.launched : 'external player'));
 });
 
+$('#castBtn').addEventListener('click', async () => {
+  if (!S || !S.fileUrl || !api.castStream) return;
+  const r = await api.castStream(S.fileUrl, $('#nowTitle').textContent);
+  if (!r.ok) toast(r.error || 'Could not open Cast chooser.');
+});
+
 function showBadge() {
   const b = $('#modeBadge');
-  const modeStr = S.mode === 'direct' ? 'Direct' : /^Remux/.test(S.modeLabel) ? 'Remux' : 'Transcode';
+  const modeStr = S.isDebrid ? '⚡ Debrid' : S.mode === 'direct' ? 'Direct' : /^Remux/.test(S.modeLabel) ? 'Remux' : 'Transcode';
   const parts = [S.streamQuality, S.videoCodec, modeStr].filter(Boolean);
   b.textContent = parts.join(' • ');
   b.title = S.modeLabel;
@@ -1079,6 +1630,25 @@ function seekTo(t) {
   else load(t);
 }
 
+function updateUpNextUi(p, d) {
+  if (!S || !prefs.autoNext || !upNextCandidate || upNextDismissed || upNextTriggered || !d || !isFinite(d) || d < 60) {
+    hideUpNext();
+    return;
+  }
+  const rem = d - p;
+  if (rem <= 30 && rem > 0) {
+    const nxt = upNextCandidate;
+    const code = `S${pad2(nxt.season)}E${pad2(nxt.episode)}`;
+    $('#upNextEp').textContent = `Up Next: ${code}`;
+    $('#upNextTitle').textContent = nxt.title || '';
+    $('#upNextCountdown').textContent = `${Math.ceil(rem)}s`;
+    $('#upNextFill').style.width = Math.min(100, Math.max(0, ((30 - rem) / 30) * 100)) + '%';
+    $('#upNextOverlay').classList.remove('hidden');
+  } else {
+    hideUpNext();
+  }
+}
+
 function updateUi() {
   const d = duration();
   const p = position();
@@ -1106,13 +1676,24 @@ function updateUi() {
   setIcon($('#mute'), muted ? 'mute' : 'vol');
   $('#mute').setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
   setIcon($('#fs'), document.fullscreenElement ? 'fsx' : 'fs');
+  $('#pipBtn').classList.toggle('active', document.pictureInPictureElement === v);
   renderSubtitleOverlay();
+  updateUpNextUi(p, d);
   renderStats();
 }
 
 function renderStats() {
   const box = $('#statsBox');
-  if (!S || !lastStats) { box.textContent = ''; return; }
+  if (!S) { box.textContent = ''; return; }
+  if (S.isDebrid) {
+    box.textContent = [
+      'Source    ' + S.modeLabel,
+      'Quality   ' + (S.streamQuality || 'Direct'),
+      'Buffered  ' + Math.round(bufferedAhead()) + 's ahead'
+    ].join('\n');
+    return;
+  }
+  if (!lastStats) { box.textContent = ''; return; }
   const s = lastStats;
   box.textContent = [
     'Quality   ' + (S.streamQuality || 'Auto') + (S.videoCodec ? ' (' + S.videoCodec + ')' : ''),
@@ -1139,9 +1720,14 @@ api.onDownload((d) => {
 v.addEventListener('playing', () => setOverlay(null));
 v.addEventListener('canplay', () => setOverlay(null));
 v.addEventListener('waiting', () => setOverlay('Buffering…'));
+v.addEventListener('ended', () => {
+  if (S && prefs.autoNext && upNextCandidate && !upNextDismissed && !upNextTriggered) {
+    playNextEpisode();
+  }
+});
 v.addEventListener('error', () => {
   if (!S) return;
-  if (S.mode === 'direct') {
+  if (S.mode === 'direct' && !S.isDebrid) {
     const at = v.currentTime;
     S.mode = 'stream';
     S.modeLabel = 'Converted by ffmpeg (browser rejected the direct file)';
@@ -1173,6 +1759,23 @@ function toggleFs() {
   if (document.fullscreenElement) document.exitFullscreen();
   else stage.requestFullscreen().catch(() => {});
 }
+async function togglePip() {
+  if (!document.pictureInPictureEnabled) {
+    toast('Picture-in-Picture is not supported on this device.');
+    return;
+  }
+  try {
+    if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else await v.requestPictureInPicture();
+    updateUi();
+  } catch {
+    toast('Start playback before enabling Picture-in-Picture.');
+  }
+}
+
+if (!document.pictureInPictureEnabled) $('#pipBtn').classList.add('hidden');
+v.addEventListener('enterpictureinpicture', updateUi);
+v.addEventListener('leavepictureinpicture', updateUi);
 
 v.addEventListener('click', togglePlay);
 v.addEventListener('dblclick', toggleFs);
@@ -1182,6 +1785,7 @@ $('#fwd').addEventListener('click', () => seekTo(position() + prefs.seekStep));
 $('#mute').addEventListener('click', () => { v.muted = !v.muted; });
 $('#vol').addEventListener('input', (e) => { v.volume = Number(e.target.value); v.muted = false; });
 $('#speed').addEventListener('change', (e) => { v.defaultPlaybackRate = Number(e.target.value); v.playbackRate = Number(e.target.value); });
+$('#pipBtn').addEventListener('click', togglePip);
 $('#fs').addEventListener('click', toggleFs);
 $('#statsToggle').addEventListener('click', () => $('#statsBox').classList.toggle('hidden'));
 $('#dl').addEventListener('click', async () => {
@@ -1220,6 +1824,11 @@ async function leave() {
   }
   playToken++;
   S = null;
+  upNextCandidate = null;
+  hideUpNext();
+  if (document.pictureInPictureElement) {
+    try { await document.exitPictureInPicture(); } catch { /* ignore */ }
+  }
   v.pause();
   v.removeAttribute('src');
   v.load();
@@ -1228,12 +1837,24 @@ async function leave() {
   $('#ccMenu').classList.add('hidden');
   showView('browse');
   if (['home', 'history'].includes(currentTab)) renderCatalogView();
+  if (api.isDesktop && api.discordClear) api.discordClear();
   await api.stop();
 }
 $('#back').addEventListener('click', leave);
 window.__slLeave = leave;
 
+/* ---------- Keyboard & Android TV D-Pad Navigation ---------- */
+document.addEventListener('mousemove', () => document.body.classList.remove('tv-mode'), { passive: true });
+document.addEventListener('focusin', (e) => {
+  if (e.target && typeof e.target.scrollIntoView === 'function' && document.body.classList.contains('tv-mode')) {
+    e.target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+  }
+});
+
 document.addEventListener('keydown', (e) => {
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+    document.body.classList.add('tv-mode');
+  }
   if (!$('#detailPage').classList.contains('hidden') && e.key === 'Escape') {
     $('#detailPage').classList.add('hidden');
     return;
@@ -1248,6 +1869,7 @@ document.addEventListener('keydown', (e) => {
     case 'ArrowLeft': e.preventDefault(); seekTo(position() - prefs.seekStep); break;
     case 'ArrowUp': e.preventDefault(); v.volume = Math.min(1, v.volume + 0.1); $('#vol').value = String(v.volume); break;
     case 'ArrowDown': e.preventDefault(); v.volume = Math.max(0, v.volume - 0.1); $('#vol').value = String(v.volume); break;
+    case 'p': case 'P': togglePip(); break;
     case 'c': case 'C': case 's': case 'S': $('#ccMenu').classList.toggle('hidden'); break;
     case 'i': case 'I': case 'd': case 'D': $('#statsBox').classList.toggle('hidden'); break;
     case 'g': case 'G': shiftSubOffset(-0.5); toast(`Subtitles sync: ${subOffset}s`, 1500); break;
@@ -1273,6 +1895,15 @@ stage.addEventListener('mouseleave', () => { if (!v.paused) stage.classList.add(
 v.addEventListener('pause', wake);
 
 applyPrefs();
+
+// Sync startup preferences & run non-blocking update check after 4s
+if (api.cacheSet && prefs.cacheLimitGb) api.cacheSet(prefs.cacheLimitGb);
+if (api.appVersion) {
+  api.appVersion().then((r) => {
+    if (r.ok && r.data && $('#appVersionText')) $('#appVersionText').textContent = 'v' + r.data;
+  }).catch(() => {});
+}
+setTimeout(() => runUpdateCheck(false), 4000);
 
 {
   const wanted = new URLSearchParams(location.search).get('play');

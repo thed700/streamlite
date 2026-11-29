@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' http://127.0.0.1:* blob:; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https: http://127.0.0.1:*">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' http://127.0.0.1:* https: http: blob:; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https: http://127.0.0.1:*">
   <title>StreamLite</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -12,6 +12,9 @@
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M12 3l9 7.5V21h-6v-6H9v6H3V10.5L12 3z"/></symbol>
     <symbol id="i-movie" viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm2 2v3h3V6H6zm5 0v3h2V6h-2zm4 0v3h3V6h-3zM6 11v7h12v-7H6z"/></symbol>
     <symbol id="i-series" viewBox="0 0 24 24"><path d="M3 5h18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm0 2v10h18V7H3zm5 13h8v2H8v-2z"/></symbol>
+    <symbol id="i-library" viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1zm1 2v12.5l5-2.85 5 2.85V5H7z"/></symbol>
+    <symbol id="i-bookmark-fill" viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M7 2h2v2h6V2h2v2h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h3V2zm13 8H4v10h16V10zm0-4H4v2h16V6z"/></symbol>
     <symbol id="i-history" viewBox="0 0 24 24"><path d="M13 3a9 9 0 1 0 8.9 10h-2A7 7 0 1 1 13 5c1.9 0 3.6.8 4.9 2L15 10h7V3l-2.6 2.6A9 9 0 0 0 13 3zm-1 5v5l4.2 2.5.8-1.2-3.5-2.1V8H12z"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 1 0 4.7 13.3l4.7 4.7 1.4-1.4-4.7-4.7A7.5 7.5 0 0 0 10.5 3zm0 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10.6 13.4a1 1 0 0 1 0-1.4l3.5-3.5a3 3 0 1 1 4.2 4.2l-2.1 2.1a1 1 0 0 1-1.4-1.4l2.1-2.1a1 1 0 1 0-1.4-1.4l-3.5 3.5a1 1 0 0 1-1.4 0zm2.8-2.8a1 1 0 0 1 0 1.4l-3.5 3.5a3 3 0 1 1-4.2-4.2l2.1-2.1a1 1 0 1 1 1.4 1.4l-2.1 2.1a1 1 0 1 0 1.4 1.4l3.5-3.5a1 1 0 0 1 1.4 0z"/></symbol>
@@ -23,6 +26,8 @@
     <symbol id="i-vol" viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></symbol>
     <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9H3z"/><path d="M16 9l5 6m0-6l-5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-cc" viewBox="0 0 24 24"><path d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm3.5 4.5A2.5 2.5 0 0 0 5 12v0a2.5 2.5 0 0 0 2.5 2.5h1.5v-1.6H7.5a.9.9 0 0 1-.9-.9v0a.9.9 0 0 1 .9-.9H9V9.5H7.5zm7 0A2.5 2.5 0 0 0 12 12v0a2.5 2.5 0 0 0 2.5 2.5H16v-1.6h-1.5a.9.9 0 0 1-.9-.9v0a.9.9 0 0 1 .9-.9H16V9.5h-1.5z"/></symbol>
+    <symbol id="i-pip" viewBox="0 0 24 24"><path d="M3 5h18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm0 2v10h18V7H3zm9 4h7v5h-7v-5z"/></symbol>
+    <symbol id="i-cast" viewBox="0 0 24 24"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="3" cy="19" r="1"/></symbol>
     <symbol id="i-fs" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-fsx" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -34,12 +39,14 @@
 
   <div id="browse" class="app-shell">
     <aside class="rail-nav" aria-label="Navigation">
-      <div class="rail-logo" title="StreamLite">S</div>
+      <div class="rail-logo" title="StreamLite v2.0">S</div>
       <button class="nav-btn active" data-tab="home" title="Home" aria-label="Home"><svg class="i"><use href="#i-home"/></svg><span>Home</span></button>
       <button class="nav-btn" data-tab="movies" title="Movies" aria-label="Movies"><svg class="i"><use href="#i-movie"/></svg><span>Movies</span></button>
       <button class="nav-btn" data-tab="series" title="Series" aria-label="Series"><svg class="i"><use href="#i-series"/></svg><span>Series</span></button>
+      <button class="nav-btn" data-tab="library" title="Library &amp; Watchlist" aria-label="Library"><svg class="i"><use href="#i-library"/></svg><span>Library</span></button>
+      <button class="nav-btn" data-tab="calendar" title="Release Calendar" aria-label="Calendar"><svg class="i"><use href="#i-calendar"/></svg><span>Calendar</span></button>
       <button class="nav-btn" data-tab="history" title="History" aria-label="History"><svg class="i"><use href="#i-history"/></svg><span>History</span></button>
-      <button class="nav-btn" data-tab="search" title="Torrents & Link" aria-label="Search"><svg class="i"><use href="#i-link"/></svg><span>Torrents</span></button>
+      <button class="nav-btn" data-tab="search" title="Torrents &amp; Link" aria-label="Search"><svg class="i"><use href="#i-link"/></svg><span>Torrents</span></button>
       <div class="rail-spacer"></div>
       <button id="phoneBtn" class="nav-btn hidden" title="Phone access" aria-label="Phone access"><svg class="i"><use href="#i-phone"/></svg><span>Phone</span></button>
       <button id="changeServer" class="nav-btn hidden" title="Connect to PC" aria-label="Connect to PC"><svg class="i"><use href="#i-phone"/></svg><span>PC Mode</span></button>
@@ -57,6 +64,14 @@
         </form>
       </header>
 
+      <div id="updateBanner" class="update-banner hidden" role="status">
+        <span id="updateBannerText">A new version of StreamLite is available.</span>
+        <div class="update-banner-actions">
+          <button id="updateDownloadBtn" class="primary sm" type="button">Download Update</button>
+          <button id="updateDismissBtn" class="ghost sm" type="button">Dismiss</button>
+        </div>
+      </div>
+
       <main id="contentScroll" class="content-scroll">
         <!-- Home / Movies / Series Catalog View -->
         <section id="tabDiscover" class="tab-panel">
@@ -69,6 +84,7 @@
               <p id="heroDesc" class="hero-desc"></p>
               <div class="hero-actions">
                 <button id="heroInfoBtn" class="primary lg" type="button"><svg class="i"><use href="#i-play"/></svg>Choose Stream</button>
+                <button id="heroWatchlistBtn" class="ghost lg" type="button"><svg class="i"><use href="#i-library"/></svg><span>Watchlist</span></button>
               </div>
             </div>
           </div>
@@ -82,6 +98,30 @@
             <h2 id="seeAllTitle"></h2>
           </div>
           <div id="seeAllGrid" class="poster-grid"></div>
+        </section>
+
+        <!-- Library & Watchlist View -->
+        <section id="tabLibrary" class="tab-panel hidden">
+          <div class="seeall-head">
+            <h2>My Library &amp; Watchlist <span id="libraryCount" class="muted small"></span></h2>
+            <div id="libraryFilters" class="chips" role="group" aria-label="Filter library">
+              <button class="chip lib-chip" data-lib="all" aria-pressed="true" type="button">All</button>
+              <button class="chip lib-chip" data-lib="movie" aria-pressed="false" type="button">Movies</button>
+              <button class="chip lib-chip" data-lib="series" aria-pressed="false" type="button">Series</button>
+            </div>
+          </div>
+          <p id="libraryEmpty" class="notice hidden">Your watchlist is empty. Open any movie or series and click "Add to Watchlist" to save it here.</p>
+          <div id="libraryGrid" class="poster-grid"></div>
+        </section>
+
+        <!-- Release Calendar View -->
+        <section id="tabCalendar" class="tab-panel hidden">
+          <div class="seeall-head">
+            <h2>Episode Release Calendar</h2>
+            <button id="calendarRefreshBtn" class="ghost sm" type="button">Refresh</button>
+          </div>
+          <p id="calendarStatus" class="notice hidden"></p>
+          <div id="calendarList" class="calendar-list"></div>
         </section>
 
         <!-- Watch History & Continue Watching View -->
@@ -133,6 +173,7 @@
               <button class="snav-btn" data-ssec="player" type="button">Player &amp; Subtitles</button>
               <div class="settings-grp">THIS DEVICE</div>
               <button class="snav-btn" data-ssec="playback" type="button">Playback &amp; App</button>
+              <button class="snav-btn" data-ssec="integrations" type="button">Integrations (Debrid)</button>
               <div class="settings-grp">HELP</div>
               <button class="snav-btn" data-ssec="shortcuts" type="button">Shortcuts</button>
             </nav>
@@ -163,6 +204,10 @@
                   <div id="subPreviewText" class="sub-preview-text">I'll be there in a minute.</div>
                 </div>
                 <div class="scard">
+                  <div class="srow">
+                    <span>Auto-Play Next Episode (Up Next overlay)</span>
+                    <input id="setAutoNext" type="checkbox" checked>
+                  </div>
                   <div class="srow">
                     <span>Default Subtitles Size</span>
                     <select id="setSubSize">
@@ -216,8 +261,61 @@
                     </select>
                   </div>
                   <div class="srow">
+                    <span>Cache Size Limit</span>
+                    <div class="srow-inline">
+                      <select id="setCacheLimit">
+                        <option value="0" selected>Clean on Stop</option>
+                        <option value="1">1 GB</option>
+                        <option value="3">3 GB</option>
+                        <option value="5">5 GB</option>
+                      </select>
+                      <button id="clearCacheBtn" class="ghost sm" type="button">Clear</button>
+                    </div>
+                  </div>
+                  <div class="srow">
+                    <span class="muted small">Current Cache Usage</span>
+                    <span id="cacheUsageText" class="muted small">0 B</span>
+                  </div>
+                  <div id="discordSettingRow" class="srow">
+                    <span>Discord Rich Presence (Show watching status)</span>
+                    <input id="setDiscordRpc" type="checkbox">
+                  </div>
+                  <div class="srow">
                     <span>Pause playback when minimized</span>
                     <input id="setPauseMin" type="checkbox">
+                  </div>
+                  <div class="srow">
+                    <div>
+                      <div>StreamLite <strong id="appVersionText">v2.0.0</strong></div>
+                      <div id="updateStatusText" class="muted small">Automatic GitHub Releases checker</div>
+                    </div>
+                    <button id="checkUpdateBtn" class="ghost sm" type="button">Check for Updates</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="ssec-integrations" class="ssec hidden">
+                <h1>Integrations</h1>
+                <p class="muted small" style="margin:0 0 14px">
+                  Optional: connect a Real-Debrid or TorBox account to check instant cache availability and stream directly over HTTPS with zero P2P buffering.
+                </p>
+                <div class="scard">
+                  <div class="srow">
+                    <span>Debrid Provider</span>
+                    <select id="setDebridProvider">
+                      <option value="none" selected>Disabled (P2P WebTorrent)</option>
+                      <option value="realdebrid">Real-Debrid</option>
+                      <option value="torbox">TorBox</option>
+                    </select>
+                  </div>
+                  <div class="srow srow-col">
+                    <span>API Key</span>
+                    <div class="srow-inline" style="width:100%">
+                      <input id="setDebridKey" type="password" spellcheck="false" autocomplete="off" placeholder="Paste your Real-Debrid or TorBox API key..." style="flex:1">
+                      <button id="debridToggleVis" class="ghost sm" type="button">Show</button>
+                      <button id="debridTestBtn" class="primary sm" type="button">Test &amp; Save</button>
+                    </div>
+                    <span id="debridStatus" class="muted small"></span>
                   </div>
                 </div>
               </div>
@@ -229,6 +327,7 @@
                   <div class="srow"><span>Seek Forward / Backward</span><span><kbd>←</kbd> <kbd>→</kbd></span></div>
                   <div class="srow"><span>Adjust Volume</span><span><kbd>↑</kbd> <kbd>↓</kbd></span></div>
                   <div class="srow"><span>Toggle Mute</span><kbd>M</kbd></div>
+                  <div class="srow"><span>Toggle Picture-in-Picture</span><kbd>P</kbd></div>
                   <div class="srow"><span>Toggle Subtitles Menu</span><span><kbd>C</kbd> or <kbd>S</kbd></span></div>
                   <div class="srow"><span>Adjust Subtitles Size</span><span><kbd>-</kbd> / <kbd>=</kbd></span></div>
                   <div class="srow"><span>Adjust Subtitles Delay</span><span><kbd>G</kbd> / <kbd>H</kbd></span></div>
@@ -250,6 +349,7 @@
       <div class="detail-scrim"></div>
       <div class="detail-topbar">
         <button id="detailClose" class="pill" type="button"><svg class="i"><use href="#i-back"/></svg>Back</button>
+        <button id="detailWatchlistBtn" class="pill watchlist-btn" type="button"><svg class="i"><use href="#i-library"/></svg><span>Add to Watchlist</span></button>
       </div>
       <div class="detail-grid">
         <div class="detail-left">
@@ -289,6 +389,18 @@
       <div id="subOverlay" class="sub-overlay size-m bg-soft hidden"></div>
       <div id="bigPlay" class="bigplay hidden"><svg class="i"><use href="#i-play"/></svg></div>
 
+      <!-- Up Next Auto-Play Overlay -->
+      <div id="upNextOverlay" class="upnext-card hidden" role="dialog" aria-label="Up Next">
+        <div class="upnext-kicker">UP NEXT <span id="upNextCountdown" class="upnext-cd"></span></div>
+        <div id="upNextEp" class="upnext-ep"></div>
+        <div id="upNextTitle" class="upnext-title"></div>
+        <div class="upnext-bar"><div id="upNextFill" class="upnext-fill"></div></div>
+        <div class="upnext-actions">
+          <button id="upNextPlay" class="primary sm" type="button"><svg class="i" style="width:15px;height:15px"><use href="#i-play"/></svg>Play Now</button>
+          <button id="upNextCancel" class="ghost sm" type="button">Cancel</button>
+        </div>
+      </div>
+
       <div id="overlay" class="overlay">
         <div id="spinner" class="spinner"></div>
         <p id="overlayText">Connecting to peers…</p>
@@ -301,11 +413,12 @@
         <button id="back" class="pill" type="button"><svg class="i"><use href="#i-back"/></svg>Back</button>
         <span id="nowTitle" class="now"></span>
         <span id="modeBadge" class="badge hidden"></span>
+        <button id="castBtn" class="pill hidden" type="button" title="Cast / DLNA"><svg class="i"><use href="#i-cast"/></svg>Cast</button>
         <button id="vlcBtn" class="pill hidden" type="button" title="Open in VLC / External Player"><svg class="i"><use href="#i-ext"/></svg>VLC</button>
       </div>
 
       <!-- Captions Popover -->
-      <div id="ccMenu" class="cc-menu hidden" role="dialog" aria-label="Captions & Subtitles">
+      <div id="ccMenu" class="cc-menu hidden" role="dialog" aria-label="Captions &amp; Subtitles">
         <div class="cc-head">
           <strong>Subtitles &amp; Captions</strong>
           <button id="ccClose" class="ghost sm" type="button">Done</button>
@@ -368,6 +481,7 @@
             <option value="1.5">1.5x</option>
             <option value="2">2x</option>
           </select>
+          <button id="pipBtn" class="icon" type="button" title="Picture-in-Picture (P)" aria-label="Picture-in-Picture"><svg class="i"><use href="#i-pip"/></svg></button>
           <button id="dl" class="icon" type="button" title="Download this video" aria-label="Download"><svg class="i"><use href="#i-dl"/></svg></button>
           <button id="statsToggle" class="icon" type="button" title="Stats (I)" aria-label="Stats"><svg class="i"><use href="#i-stats"/></svg></button>
           <button id="fs" class="icon" type="button" title="Fullscreen (F)" aria-label="Fullscreen"><svg class="i"><use href="#i-fs"/></svg></button>

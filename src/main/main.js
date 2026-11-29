@@ -5,12 +5,16 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const { Engine } = require('./engine');
 const { Remote } = require('./remote');
+const { DiscordRPC } = require('./discord');
+const { testDebrid, checkInstant } = require('./debrid');
+const { checkForUpdates } = require('./updater');
 const providers = require('./providers');
 const { searchOnline, fetchSubtitleVtt } = require('./subtitles');
 
 let win = null;
 let engine = null;
 let remote = null;
+let discord = null;
 let quitting = false;
 
 const send = (channel, data) => {
@@ -25,9 +29,30 @@ const wrap = (fn) => async (_event, ...args) => {
   }
 };
 
+function settingsPath() {
+  return path.join(app.getPath('userData'), 'settings.json');
+}
+
+function loadAppSettings() {
+  try { return JSON.parse(fs.readFileSync(settingsPath(), 'utf8')); }
+  catch { return { cacheLimitGb: 0, discordRpc: false }; }
+}
+
+function saveAppSettings(patch) {
+  const cur = loadAppSettings();
+  const next = { ...cur, ...patch };
+  try {
+    fs.mkdirSync(path.dirname(settingsPath()), { recursive: true });
+    fs.writeFileSync(settingsPath(), JSON.stringify(next));
+  } catch { /* non-fatal */ }
+  return next;
+}
+
 function launchExternalPlayer(streamUrl) {
-  if (typeof streamUrl !== 'string' || !streamUrl.startsWith(`http://127.0.0.1:${engine.port}/`)) {
-    throw new Error('Invalid local stream URL.');
+  const isLocal = typeof streamUrl === 'string' && streamUrl.startsWith(`http://127.0.0.1:${engine.port}/`);
+  const isDebrid = typeof streamUrl === 'string' && engine.activeExternalUrl && streamUrl === engine.activeExternalUrl;
+  if (!isLocal && !isDebrid) {
+    throw new Error('Invalid stream URL.');
   }
   const candidates = process.platform === 'win32'
     ? [
@@ -98,7 +123,10 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    const savedSettings = loadAppSettings();
+
     engine = new Engine({
+      cacheLimitGb: savedSettings.cacheLimitGb || 0,
       onStats: (s) => { send('stats', s); if (remote) remote.broadcast('stats', s); },
       onStatus: (s) => { send('status', s); if (remote) remote.broadcast('status', s); }
     });
@@ -110,29 +138,70 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
 
+    discord = new DiscordRPC();
+    discord.setEnabled(!!savedSettings.discordRpc);
+
     remote = new Remote({
       engine,
       providers,
       rendererDir: path.join(__dirname, '..', 'renderer'),
-      configPath: path.join(app.getPath('userData'), 'remote.json')
+      configPath: path.join(app.getPath('userData'), 'remote.json'),
+      appVersion: app.getVersion()
     });
     if (remote.cfg.enabled) remote.setEnabled(true).catch(() => { remote.cfg.enabled = false; });
 
     ipcMain.handle('providers:list', wrap(() => providers.list()));
     ipcMain.handle('search', wrap((id, query) => providers.search(id, String(query || ''))));
     ipcMain.handle('stream:start', wrap((opts) => engine.start(opts || {})));
-    ipcMain.handle('stream:stop', wrap(() => engine.stop()));
+    ipcMain.handle('stream:stop', wrap(async () => {
+      if (discord) discord.clearActivity();
+      return engine.stop();
+    }));
     ipcMain.handle('subtitles:search', wrap((query) => searchOnline(query)));
     ipcMain.handle('subtitles:fetch', wrap((url) => fetchSubtitleVtt(url)));
     ipcMain.handle('player:vlc', wrap((url) => launchExternalPlayer(url)));
     ipcMain.handle('remote:info', wrap(() => remote.info()));
     ipcMain.handle('remote:set', wrap((on) => remote.setEnabled(!!on)));
     ipcMain.handle('download:start', wrap((url) => {
-      if (typeof url !== 'string' || !url.startsWith(`http://127.0.0.1:${engine.port}/download/`)) {
+      const isLocal = typeof url === 'string' && url.startsWith(`http://127.0.0.1:${engine.port}/download/`);
+      const isDebrid = typeof url === 'string' && engine.activeExternalUrl && url === engine.activeExternalUrl;
+      if (!isLocal && !isDebrid) {
         throw new Error('Invalid download link.');
       }
       if (!win) throw new Error('No window.');
       win.webContents.downloadURL(url);
+    }));
+
+    // v2.0 IPC: Cache, Discord RPC, Debrid, Updates
+    ipcMain.handle('cache:info', wrap(() => engine.getCacheInfo()));
+    ipcMain.handle('cache:set', wrap((gb) => {
+      saveAppSettings({ cacheLimitGb: Number(gb) || 0 });
+      return engine.setCacheLimit(gb);
+    }));
+    ipcMain.handle('cache:clear', wrap(() => engine.clearCache()));
+
+    ipcMain.handle('discord:set', wrap((on) => {
+      saveAppSettings({ discordRpc: !!on });
+      if (discord) discord.setEnabled(!!on);
+      return { enabled: !!on };
+    }));
+    ipcMain.handle('discord:update', wrap((payload) => {
+      if (discord) return discord.setActivity(payload || {});
+      return false;
+    }));
+    ipcMain.handle('discord:clear', wrap(() => {
+      if (discord) discord.clearActivity();
+      return true;
+    }));
+
+    ipcMain.handle('debrid:test', wrap((opts) => testDebrid(opts || {})));
+    ipcMain.handle('debrid:check', wrap((opts) => checkInstant(opts || {})));
+
+    ipcMain.handle('app:version', wrap(() => app.getVersion()));
+    ipcMain.handle('app:checkUpdate', wrap(() => checkForUpdates(app.getVersion())));
+    ipcMain.handle('app:openExternal', wrap((url) => {
+      if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
+      return true;
     }));
 
     createWindow();
@@ -144,6 +213,7 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting || !engine) return;
     event.preventDefault();
     quitting = true;
+    if (discord) discord.disconnect();
     Promise.resolve(remote && remote.stop())
       .then(() => engine.destroy())
       .catch(() => {})

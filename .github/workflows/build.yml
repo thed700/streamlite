@@ -18,6 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: Install dependencies
         shell: pwsh
@@ -44,12 +45,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: Install dependencies
         run: |
           if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
 
-      - name: Build Linux .deb package
+      - name: Build Linux .deb package (xz compression)
         run: npm run dist:linux
 
       - uses: actions/upload-artifact@v4
@@ -63,6 +65,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Sync web UI assets to Android
+        run: |
+          cp src/renderer/index.html src/renderer/styles.css src/renderer/app.js src/renderer/web-api.js android/app/src/main/assets/www/
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -72,16 +78,16 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build the Android app (standalone + remote APK)
+      - name: Build Android APK (Standalone + TV + Remote)
         run: gradle -p android assembleDebug --no-daemon --stacktrace
 
       - name: Name the APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk StreamLite-Android.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk StreamLite-Android-2.0.0.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: StreamLite-android
-          path: StreamLite-Android.apk
+          path: StreamLite-Android-2.0.0.apk
           if-no-files-found: error
 
   release:
