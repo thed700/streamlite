@@ -46,6 +46,7 @@
       <button class="nav-btn" data-tab="library" title="Library &amp; Watchlist" aria-label="Library"><svg class="i"><use href="#i-library"/></svg><span>Library</span></button>
       <button class="nav-btn" data-tab="calendar" title="Release Calendar" aria-label="Calendar"><svg class="i"><use href="#i-calendar"/></svg><span>Calendar</span></button>
       <button class="nav-btn" data-tab="history" title="History" aria-label="History"><svg class="i"><use href="#i-history"/></svg><span>History</span></button>
+      <button class="nav-btn" data-tab="iptv" title="Live TV (IPTV)" aria-label="Live TV"><svg class="i"><use href="#i-series"/></svg><span>Live TV</span></button>
       <button class="nav-btn" data-tab="search" title="Torrents &amp; Link" aria-label="Search"><svg class="i"><use href="#i-link"/></svg><span>Torrents</span></button>
       <div class="rail-spacer"></div>
       <button id="phoneBtn" class="nav-btn hidden" title="Phone access" aria-label="Phone access"><svg class="i"><use href="#i-phone"/></svg><span>Phone</span></button>
@@ -62,6 +63,11 @@
           <select id="provider" aria-label="Source"></select>
           <button class="primary" type="submit">Search</button>
         </form>
+        <select id="profileSelect" aria-label="Profile" title="Switch Profile" style="max-width:130px;margin-left:8px">
+          <option value="personal">Shaxsiy</option>
+          <option value="guest">Mehmon</option>
+          <option value="kids">Bolalar</option>
+        </select>
       </header>
 
       <div id="updateBanner" class="update-banner hidden" role="status">
@@ -112,6 +118,15 @@
           </div>
           <p id="libraryEmpty" class="notice hidden">Your watchlist is empty. Open any movie or series and click "Add to Watchlist" to save it here.</p>
           <div id="libraryGrid" class="poster-grid"></div>
+          <div class="seeall-head" style="margin-top:26px">
+            <h2>Local Media</h2>
+            <button id="scanLocalBtn" class="ghost sm" type="button">Scan Folder</button>
+          </div>
+          <div id="localMediaGrid" class="results"></div>
+          <div class="seeall-head" style="margin-top:26px">
+            <h2>Offline Downloads</h2>
+          </div>
+          <div id="downloadMgrList" class="results"></div>
         </section>
 
         <!-- Release Calendar View -->
@@ -134,6 +149,21 @@
           <div id="historyGrid" class="poster-grid"></div>
         </section>
 
+
+        <!-- Live TV (IPTV & EPG) View -->
+        <section id="tabIptv" class="tab-panel hidden">
+          <div class="seeall-head">
+            <h2>Live TV &amp; IPTV</h2>
+          </div>
+          <div class="linkbar" style="flex-wrap:wrap;gap:8px">
+            <input id="iptvM3uUrl" type="url" placeholder="Paste .m3u / .m3u8 playlist URL..." style="flex:2;min-width:220px">
+            <input id="iptvEpgUrl" type="url" placeholder="Optional XMLTV EPG URL..." style="flex:1;min-width:160px">
+            <button id="iptvLoadBtn" class="primary" type="button">Load Channels</button>
+          </div>
+          <p id="iptvStatus" class="notice">Paste an M3U/M3U8 playlist URL above to watch live channels.</p>
+          <div id="iptvGrid" class="results"></div>
+        </section>
+
         <!-- Torrent Search & Paste Link View -->
         <section id="tabSearch" class="tab-panel hidden">
           <form id="linkForm" class="linkbar" autocomplete="off">
@@ -149,6 +179,15 @@
                 <option value="1" selected>1+</option>
                 <option value="5">5+</option>
                 <option value="20">20+</option>
+              </select>
+            </label>
+            <label class="field">Language
+              <select id="langFilter">
+                <option value="all">All</option>
+                <option value="UZ">UZ</option>
+                <option value="EN">EN</option>
+                <option value="RU">RU</option>
+                <option value="Multi">Multi</option>
               </select>
             </label>
             <label class="field">Sort
@@ -237,6 +276,14 @@
                     <input id="setSubBold" type="checkbox" checked>
                   </div>
                   <div class="srow">
+                    <span>Default Subtitle Language</span>
+                    <select id="setDefSubLang">
+                      <option value="uz">O'zbek (UZ)</option>
+                      <option value="en" selected>English (EN)</option>
+                      <option value="ru">Русский (RU)</option>
+                    </select>
+                  </div>
+                  <div class="srow">
                     <span>Arrow Keys Seek Time</span>
                     <select id="setSeekStep">
                       <option value="5">5 seconds</option>
@@ -258,6 +305,7 @@
                       <option value="qsv">Intel QuickSync</option>
                       <option value="nvenc">NVIDIA NVENC</option>
                       <option value="amf">AMD AMF</option>
+                      <option value="vaapi">Linux VAAPI</option>
                     </select>
                   </div>
                   <div class="srow">
@@ -285,6 +333,43 @@
                     <input id="setPauseMin" type="checkbox">
                   </div>
                   <div class="srow">
+                    <span>Cache Folder</span>
+                    <div class="srow-inline">
+                      <span id="cacheDirText" class="muted small" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Default (Temp)</span>
+                      <button id="setCacheDirBtn" class="ghost sm" type="button">Change</button>
+                    </div>
+                  </div>
+                  <div class="srow">
+                    <span>Proxy (HTTP / SOCKS5)</span>
+                    <input id="setProxyUrl" type="text" placeholder="socks5://127.0.0.1:1080" style="width:220px">
+                  </div>
+                  <div class="srow">
+                    <span>DNS-over-HTTPS (DoH)</span>
+                    <select id="setDohProvider">
+                      <option value="none" selected>System DNS</option>
+                      <option value="cloudflare">Cloudflare (1.1.1.1)</option>
+                      <option value="google">Google (8.8.8.8)</option>
+                    </select>
+                  </div>
+                  <div class="srow srow-col">
+                    <span>Custom Torrent Trackers (one per line)</span>
+                    <textarea id="setCustomTrackers" rows="2" placeholder="udp://tracker.opentrackr.org:1337/announce" style="width:100%;background:var(--raise);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:12px"></textarea>
+                  </div>
+                  <div class="srow">
+                    <span>Bandwidth Limit (KB/s, 0 = Unlimited)</span>
+                    <div class="srow-inline">
+                      <input id="setDownLimit" type="number" min="0" step="100" placeholder="Down" style="width:90px" aria-label="Download limit KB/s">
+                      <input id="setUpLimit" type="number" min="0" step="50" placeholder="Up" style="width:90px" aria-label="Upload limit KB/s">
+                    </div>
+                  </div>
+                  <div class="srow">
+                    <span>Backup &amp; Restore (Settings, Watchlist, History)</span>
+                    <div class="srow-inline">
+                      <button id="exportBackupBtn" class="ghost sm" type="button">Export JSON</button>
+                      <label class="ghost sm file-btn">Import JSON<input id="importBackupFile" type="file" accept=".json" hidden></label>
+                    </div>
+                  </div>
+                  <div class="srow">
                     <div>
                       <div>StreamLite <strong id="appVersionText">v2.0.0</strong></div>
                       <div id="updateStatusText" class="muted small">Automatic GitHub Releases checker</div>
@@ -306,6 +391,8 @@
                       <option value="none" selected>Disabled (P2P WebTorrent)</option>
                       <option value="realdebrid">Real-Debrid</option>
                       <option value="torbox">TorBox</option>
+                      <option value="alldebrid">AllDebrid</option>
+                      <option value="premiumize">Premiumize</option>
                     </select>
                   </div>
                   <div class="srow srow-col">
@@ -316,6 +403,39 @@
                       <button id="debridTestBtn" class="primary sm" type="button">Test &amp; Save</button>
                     </div>
                     <span id="debridStatus" class="muted small"></span>
+                  </div>
+                </div>
+                <h2 style="margin:22px 0 8px;font-size:16px">Trakt.tv &amp; AniList Sync</h2>
+                <div class="scard">
+                  <div class="srow srow-col">
+                    <span>Trakt.tv (Client ID &amp; Access Token)</span>
+                    <div class="srow-inline" style="width:100%;flex-wrap:wrap">
+                      <input id="setTraktClientId" type="text" placeholder="Trakt Client ID" style="flex:1;min-width:140px">
+                      <input id="setTraktToken" type="password" placeholder="Trakt Access Token" style="flex:1;min-width:140px">
+                      <button id="traktTestBtn" class="ghost sm" type="button">Test</button>
+                      <button id="traktSyncBtn" class="primary sm" type="button">Sync Watchlist</button>
+                    </div>
+                  </div>
+                  <div class="srow srow-col">
+                    <span>AniList (Access Token)</span>
+                    <div class="srow-inline" style="width:100%">
+                      <input id="setAnilistToken" type="password" placeholder="AniList OAuth Token" style="flex:1">
+                      <button id="anilistTestBtn" class="ghost sm" type="button">Test</button>
+                    </div>
+                  </div>
+                </div>
+
+                <h2 style="margin:22px 0 8px;font-size:16px">Custom Stremio Addons</h2>
+                <p class="muted small" style="margin:0 0 12px">
+                  Paste any Stremio addon manifest URL (e.g. https://.../manifest.json) to include its streams in search results.
+                </p>
+                <div class="scard">
+                  <div class="srow srow-col">
+                    <div class="srow-inline" style="width:100%">
+                      <input id="addonUrlInput" type="url" spellcheck="false" placeholder="https://example.com/manifest.json" style="flex:1">
+                      <button id="addonAddBtn" class="primary sm" type="button">Add Addon</button>
+                    </div>
+                    <div id="addonList" style="width:100%;display:flex;flex-direction:column;gap:6px;margin-top:6px"></div>
                   </div>
                 </div>
               </div>
@@ -333,6 +453,7 @@
                   <div class="srow"><span>Adjust Subtitles Delay</span><span><kbd>G</kbd> / <kbd>H</kbd></span></div>
                   <div class="srow"><span>Adjust Playback Speed</span><span><kbd>[</kbd> / <kbd>]</kbd></span></div>
                   <div class="srow"><span>Toggle Statistics / Quality Info</span><span><kbd>I</kbd> or <kbd>D</kbd></span></div>
+                  <div class="srow"><span>Cycle Aspect Ratio</span><kbd>A</kbd></div>
                   <div class="srow"><span>Toggle Fullscreen</span><kbd>F</kbd></div>
                   <div class="srow"><span>Exit Fullscreen / Go Back</span><kbd>Esc</kbd></div>
                 </div>
@@ -388,6 +509,7 @@
       <video id="video" playsinline crossorigin="anonymous"></video>
       <div id="subOverlay" class="sub-overlay size-m bg-soft hidden"></div>
       <div id="bigPlay" class="bigplay hidden"><svg class="i"><use href="#i-play"/></svg></div>
+      <button id="skipBtn" class="pill hidden" type="button" style="position:absolute;right:24px;bottom:110px;z-index:15;background:var(--accent);color:#fff;font-weight:700">Skip Intro</button>
 
       <!-- Up Next Auto-Play Overlay -->
       <div id="upNextOverlay" class="upnext-card hidden" role="dialog" aria-label="Up Next">
@@ -413,8 +535,26 @@
         <button id="back" class="pill" type="button"><svg class="i"><use href="#i-back"/></svg>Back</button>
         <span id="nowTitle" class="now"></span>
         <span id="modeBadge" class="badge hidden"></span>
-        <button id="castBtn" class="pill hidden" type="button" title="Cast / DLNA"><svg class="i"><use href="#i-cast"/></svg>Cast</button>
+        <button id="partyBtn" class="pill" type="button" title="Watch Party">Party</button>
+        <button id="castBtn" class="pill" type="button" title="Cast / DLNA"><svg class="i"><use href="#i-cast"/></svg>Cast</button>
         <button id="vlcBtn" class="pill hidden" type="button" title="Open in VLC / External Player"><svg class="i"><use href="#i-ext"/></svg>VLC</button>
+      </div>
+
+
+      <div id="partyMenu" class="cc-menu hidden" role="dialog" aria-label="Watch Party">
+        <div class="cc-head">
+          <strong>Watch Party</strong>
+          <button id="partyClose" class="ghost sm" type="button">Done</button>
+        </div>
+        <div class="srow-inline" style="margin-bottom:8px">
+          <input id="partyRoomInput" type="text" placeholder="Room code (e.g. kino1)" style="flex:1">
+          <button id="partyJoinBtn" class="primary sm" type="button">Join</button>
+        </div>
+        <div id="partyChatLog" style="height:120px;overflow-y:auto;background:var(--raise);border-radius:8px;padding:8px;font-size:12px;margin-bottom:8px"></div>
+        <div class="srow-inline">
+          <input id="partyChatInput" type="text" placeholder="Message..." style="flex:1">
+          <button id="partySendBtn" class="ghost sm" type="button">Send</button>
+        </div>
       </div>
 
       <!-- Captions Popover -->
@@ -426,14 +566,16 @@
         <div id="ccTracks" class="cc-tracks"></div>
         <div class="cc-actions">
           <button id="ccOnlineBtn" class="ghost sm" type="button">Search Online</button>
-          <label class="ghost sm file-btn">Load .srt/.vtt<input id="ccFile" type="file" accept=".srt,.vtt" hidden></label>
+          <label class="ghost sm file-btn">Load .srt/.vtt/.ass<input id="ccFile" type="file" accept=".srt,.vtt,.ass,.ssa" hidden></label>
         </div>
         <div id="ccOnlineList" class="cc-online hidden"></div>
         <div class="cc-row">
           <span>Sync</span>
           <div class="cc-grp">
             <button id="ccSyncMinus" class="ghost sm" type="button">-0.5s</button>
+            <button id="ccSyncMinusFine" class="ghost sm" type="button">-0.1s</button>
             <span id="ccSyncVal" class="cc-val">0.0s</span>
+            <button id="ccSyncPlusFine" class="ghost sm" type="button">+0.1s</button>
             <button id="ccSyncPlus" class="ghost sm" type="button">+0.5s</button>
           </div>
         </div>
@@ -481,6 +623,13 @@
             <option value="1.5">1.5x</option>
             <option value="2">2x</option>
           </select>
+          <select id="aspect" aria-label="Aspect ratio" title="Aspect ratio (A)">
+            <option value="fit" selected>Fit</option>
+            <option value="fill">Fill</option>
+            <option value="zoom">Zoom</option>
+            <option value="16:9">16:9</option>
+            <option value="21:9">21:9</option>
+          </select>
           <button id="pipBtn" class="icon" type="button" title="Picture-in-Picture (P)" aria-label="Picture-in-Picture"><svg class="i"><use href="#i-pip"/></svg></button>
           <button id="dl" class="icon" type="button" title="Download this video" aria-label="Download"><svg class="i"><use href="#i-dl"/></svg></button>
           <button id="statsToggle" class="icon" type="button" title="Stats (I)" aria-label="Stats"><svg class="i"><use href="#i-stats"/></svg></button>
@@ -497,6 +646,7 @@
     <label class="switch"><input id="remoteOn" type="checkbox"> Allow devices on my network</label>
     <div id="remoteBody" class="hidden">
       <p class="muted">Open this link on the phone (same Wi-Fi), or paste it into StreamLite Android (PC Mode):</p>
+      <div id="remoteQr" style="display:flex;justify-content:center;margin:10px 0"></div>
       <div id="remoteLinks"></div>
     </div>
     <p id="remoteErr" class="err hidden"></p>

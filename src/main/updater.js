@@ -1,6 +1,6 @@
 'use strict';
 
-// Lightweight GitHub Releases update checker (zero dependencies).
+// GitHub Releases update checker & platform asset resolver (zero dependencies).
 const REPO = 'thed700/streamlite';
 
 function parseSemver(v) {
@@ -16,6 +16,19 @@ function isNewer(latest, current) {
     if (a[i] < b[i]) return false;
   }
   return false;
+}
+
+function pickAssetUrl(assets = []) {
+  if (!Array.isArray(assets) || !assets.length) return null;
+  const plat = process.platform;
+  const match = assets.find((a) => {
+    const n = String(a.name || '').toLowerCase();
+    if (plat === 'win32') return n.endsWith('.exe') && n.includes('setup');
+    if (plat === 'linux') return n.endsWith('.deb');
+    if (plat === 'darwin') return n.endsWith('.dmg');
+    return false;
+  }) || assets.find((a) => plat === 'win32' && String(a.name || '').toLowerCase().endsWith('.exe'));
+  return match ? match.browser_download_url : null;
 }
 
 async function checkForUpdates(currentVersion) {
@@ -36,6 +49,7 @@ async function checkForUpdates(currentVersion) {
     tagName: latestTag,
     updateAvailable,
     releaseUrl: data.html_url || `https://github.com/${REPO}/releases`,
+    downloadUrl: pickAssetUrl(data.assets) || data.html_url || `https://github.com/${REPO}/releases`,
     notes: String(data.body || '').slice(0, 500)
   };
 }

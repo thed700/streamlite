@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { pipeline } = require('stream');
 const { probe, serveTranscode, extractSubtitleVtt } = require('./ffmpeg');
-const { srtToVtt } = require('./subtitles');
+const { srtToVtt, assToVtt } = require('./subtitles');
 const { resolveDebrid, extractHash } = require('./debrid');
 
 const VIDEO_EXT = new Set([
@@ -22,7 +22,7 @@ const TAIL_BYTES = 3 * 1024 * 1024;
 
 const rmPath = (p) =>
   fs.promises.rm(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
-const rmCache = () => rmPath(CACHE_DIR);
+const rmCache = (dir = this.cacheDir) => rmPath(dir);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function dirSize(dir) {
@@ -41,8 +41,8 @@ async function dirSize(dir) {
 
 function canPlayDirect(ext, info) {
   if (!info) return ext === '.mp4' || ext === '.m4v' || ext === '.webm';
-  const { video, audio, tenBit, audioTracks } = info;
-  if (!video || tenBit) return false;
+  const { video, audio, tenBit, hdr, audioTracks } = info;
+  if (!video || tenBit || hdr) return false;
   if (audioTracks && audioTracks.length > 1) return false;
   if (ext === '.mp4' || ext === '.m4v') {
     return (video === 'h264' || video === 'av1') && (!audio || audio === 'aac' || audio === 'mp3');
@@ -54,10 +54,12 @@ function canPlayDirect(ext, info) {
 }
 
 function buildPlan(info) {
-  if (!info) return { video: 'x264', audio: 'aac' };
+  if (!info) return { video: 'x264', audio: 'aac', tenBit: false, hdr: false };
   return {
-    video: info.video === 'h264' && !info.tenBit ? 'copy' : 'x264',
-    audio: !info.audio ? 'none' : info.audio === 'aac' ? 'copy' : 'aac'
+    video: info.video === 'h264' && !info.tenBit && !info.hdr ? 'copy' : 'x264',
+    audio: !info.audio ? 'none' : info.audio === 'aac' ? 'copy' : 'aac',
+    tenBit: !!info.tenBit,
+    hdr: !!info.hdr
   };
 }
 
@@ -79,10 +81,14 @@ function readTorrentFileText(file) {
 }
 
 class Engine {
-  constructor({ onStats, onStatus, cacheLimitGb = 0 }) {
+  constructor({ onStats, onStatus, cacheLimitGb = 0, downLimitKbps = 0, upLimitKbps = 0, cacheDir = '', customTrackers = [] }) {
     this.onStats = onStats || (() => {});
     this.onStatus = onStatus || (() => {});
     this.cacheLimitGb = Number(cacheLimitGb) || 0;
+    this.downLimitKbps = Math.max(0, Number(downLimitKbps) || 0);
+    this.upLimitKbps = Math.max(0, Number(upLimitKbps) || 0);
+    this.cacheDir = (cacheDir && String(cacheDir).trim()) || CACHE_DIR;
+    this.customTrackers = Array.isArray(customTrackers) ? customTrackers : [];
     this.session = 0;
     this.active = null;
     this.activeExternalUrl = null;
@@ -99,9 +105,10 @@ class Engine {
     const { default: WebTorrent } = await import('webtorrent');
     this.client = new WebTorrent({ utp: false, maxConns: 55 });
     this.client.on('error', (err) => console.error('[webtorrent]', err.message));
+    this.setBandwidthLimits({ downKbps: this.downLimitKbps, upKbps: this.upLimitKbps });
 
-    if (this.cacheLimitGb <= 0) await rmCache();
-    await fs.promises.mkdir(CACHE_DIR, { recursive: true });
+    if (this.cacheLimitGb <= 0) await rmCache(this.cacheDir);
+    await fs.promises.mkdir(this.cacheDir, { recursive: true });
     if (this.cacheLimitGb > 0) await this.pruneCache();
 
     await new Promise((resolve, reject) => {
@@ -116,11 +123,27 @@ class Engine {
     this.timer = setInterval(() => this._emitStats(), 1000);
   }
 
+  setBandwidthLimits({ downKbps = 0, upKbps = 0 } = {}) {
+    this.downLimitKbps = Math.max(0, Number(downKbps) || 0);
+    this.upLimitKbps = Math.max(0, Number(upKbps) || 0);
+    if (this.client) {
+      try {
+        if (typeof this.client.throttleDownload === 'function') {
+          this.client.throttleDownload(this.downLimitKbps > 0 ? this.downLimitKbps * 1024 : -1);
+        }
+        if (typeof this.client.throttleUpload === 'function') {
+          this.client.throttleUpload(this.upLimitKbps > 0 ? this.upLimitKbps * 1024 : -1);
+        }
+      } catch { /* ignore */ }
+    }
+    return { downKbps: this.downLimitKbps, upKbps: this.upLimitKbps };
+  }
+
   async setCacheLimit(gb) {
     this.cacheLimitGb = Math.max(0, Number(gb) || 0);
     if (this.cacheLimitGb === 0 && !this.torrent) {
-      await rmCache();
-      await fs.promises.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
+      await rmCache(this.cacheDir);
+      await fs.promises.mkdir(this.cacheDir, { recursive: true }).catch(() => {});
     } else if (this.cacheLimitGb > 0) {
       await this.pruneCache();
     }
@@ -128,14 +151,14 @@ class Engine {
   }
 
   async getCacheInfo() {
-    const bytes = await dirSize(CACHE_DIR);
+    const bytes = await dirSize(this.cacheDir);
     return { limitGb: this.cacheLimitGb, bytes };
   }
 
   async clearCache() {
     if (!this.torrent) {
-      await rmCache();
-      await fs.promises.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
+      await rmCache(this.cacheDir);
+      await fs.promises.mkdir(this.cacheDir, { recursive: true }).catch(() => {});
     }
     return this.getCacheInfo();
   }
@@ -144,11 +167,11 @@ class Engine {
     if (this.cacheLimitGb <= 0) return;
     const maxBytes = this.cacheLimitGb * 1024 * 1024 * 1024;
     let entries;
-    try { entries = await fs.promises.readdir(CACHE_DIR, { withFileTypes: true }); } catch { return; }
+    try { entries = await fs.promises.readdir(this.cacheDir, { withFileTypes: true }); } catch { return; }
     const items = [];
     let total = 0;
     for (const e of entries) {
-      const full = path.join(CACHE_DIR, e.name);
+      const full = path.join(this.cacheDir, e.name);
       try {
         const st = await fs.promises.stat(full);
         const sz = e.isDirectory() ? await dirSize(full) : st.size;
@@ -170,6 +193,89 @@ class Engine {
     try { this.onStatus(text); } catch { /* window gone */ }
   }
 
+
+  setCustomTrackers(list) {
+    this.customTrackers = Array.isArray(list) ? list.map((s) => String(s).trim()).filter(Boolean) : [];
+    return this.customTrackers;
+  }
+
+  async setCacheDir(dir) {
+    const clean = String(dir || '').trim() || CACHE_DIR;
+    this.cacheDir = clean;
+    await fs.promises.mkdir(this.cacheDir, { recursive: true }).catch(() => {});
+    return this.getCacheInfo();
+  }
+
+  async startLocalFile({ filePath, hw = 'auto' }) {
+    if (!filePath || !fs.existsSync(filePath)) throw new Error('Local file not found.');
+    const id = ++this.session;
+    await this._teardown();
+    if (id !== this.session) throw new Error('Cancelled');
+
+    const stat = await fs.promises.stat(filePath);
+    const ext = path.extname(filePath).toLowerCase();
+    const base = filePath.slice(0, -ext.length);
+    const localSubs = [];
+    for (const sExt of ['.srt', '.vtt', '.ass', '.ssa']) {
+      if (fs.existsSync(base + sExt)) localSubs.push(base + sExt);
+    }
+
+    const fileUrl = `http://127.0.0.1:${this.port}/local/${id}`;
+    this.active = {
+      id,
+      torrent: null,
+      file: { name: path.basename(filePath), length: stat.size, localPath: filePath },
+      ext,
+      hw,
+      plan: null,
+      fileUrl,
+      subFiles: localSubs.map((p) => ({ name: path.basename(p), localPath: p })),
+      embeddedSubs: [],
+      cacheSubDir: null
+    };
+
+    const ctl = new AbortController();
+    this.probeCtrl = ctl;
+    const info = await probe(fileUrl, 30000, ctl.signal);
+    if (this.probeCtrl === ctl) this.probeCtrl = null;
+    if (id !== this.session) throw new Error('Cancelled');
+
+    const direct = canPlayDirect(ext, info);
+    const plan = buildPlan(info);
+    const embeddedSubs = info ? info.subtitleTracks : [];
+    Object.assign(this.active, { plan, embeddedSubs });
+
+    const torrentSubs = this.active.subFiles.map((sf, idx) => ({
+      id: `tor_${idx}`,
+      lang: 'EXT',
+      label: sf.name,
+      source: 'local',
+      url: `http://127.0.0.1:${this.port}/subtitle/${id}/tor_${idx}`
+    }));
+    const embSubs = embeddedSubs.map((s) => ({
+      id: s.id,
+      lang: s.lang,
+      label: s.label,
+      source: 'embedded',
+      url: `http://127.0.0.1:${this.port}/subtitle/${id}/${s.id}`
+    }));
+
+    return {
+      name: path.basename(filePath),
+      size: stat.size,
+      duration: info ? info.duration : 0,
+      resolution: info ? info.resolution : '',
+      videoCodec: info && info.video ? info.video.toUpperCase() : '',
+      directUrl: direct ? fileUrl : null,
+      fileUrl,
+      streamUrl: `http://127.0.0.1:${this.port}/stream/${id}`,
+      downloadUrl: fileUrl,
+      modeLabel: direct ? 'Local Direct Play' : planLabel(plan, hw),
+      audioTracks: info ? info.audioTracks : [],
+      subtitles: [...torrentSubs, ...embSubs]
+    };
+  }
+
   async start({ source, hw = 'auto', debrid = null }) {
     if (typeof source !== 'string' || !/^(magnet:|https?:\/\/)/i.test(source)) {
       throw new Error('Unsupported torrent source.');
@@ -178,12 +284,13 @@ class Engine {
     await this._teardown();
     if (id !== this.session) throw new Error('Cancelled');
 
-    // Optional Real-Debrid / TorBox direct HTTPS instant streaming
-    if (debrid && debrid.provider && debrid.provider !== 'none' && debrid.apiKey) {
+    // Optional Debrid direct HTTPS instant streaming (with multi-account fallback)
+    if (debrid && ((debrid.provider && debrid.provider !== 'none' && debrid.apiKey) || (Array.isArray(debrid.accounts) && debrid.accounts.length))) {
       try {
         const resolved = await resolveDebrid({
           provider: debrid.provider,
           apiKey: debrid.apiKey,
+          accounts: debrid.accounts,
           source,
           onStatus: (msg) => this._status(msg)
         });
@@ -216,10 +323,14 @@ class Engine {
       this._status('Finding peers...');
       const hash = extractHash(source);
       const targetDir = this.cacheLimitGb > 0 && hash
-        ? path.join(CACHE_DIR, hash.slice(0, 16))
-        : CACHE_DIR;
+        ? path.join(this.cacheDir, hash.slice(0, 16))
+        : this.cacheDir;
       await fs.promises.mkdir(targetDir, { recursive: true });
-      const torrent = await this._addTorrent(source, targetDir);
+      let finalSource = source;
+      if (/^magnet:/i.test(finalSource) && this.customTrackers.length) {
+        finalSource += this.customTrackers.map((t) => `&tr=${encodeURIComponent(t)}`).join('');
+      }
+      const torrent = await this._addTorrent(finalSource, targetDir);
       if (id !== this.session) throw new Error('Cancelled');
 
       const videos = torrent.files.filter((f) => VIDEO_EXT.has(path.extname(f.name).toLowerCase()));
@@ -303,7 +414,7 @@ class Engine {
         clearTimeout(timer);
         reject(err);
       };
-      const t = this.client.add(source, { path: targetDir || CACHE_DIR, deselect: true });
+      const t = this.client.add(source, { path: targetDir || this.cacheDir, deselect: true });
       this.torrent = t;
       timer = setTimeout(
         () => fail(new Error('No peers responded. This release may be dead; try one with more seeders.')),
@@ -344,8 +455,8 @@ class Engine {
       }
       if (this.torrent) return;
       if (!keepCache) {
-        await rmCache();
-        await fs.promises.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
+        await rmCache(this.cacheDir);
+        await fs.promises.mkdir(this.cacheDir, { recursive: true }).catch(() => {});
       } else {
         await this.pruneCache(keepSub);
       }
@@ -362,7 +473,7 @@ class Engine {
     if (this.client) {
       await Promise.race([new Promise((resolve) => this.client.destroy(() => resolve())), sleep(3000)]);
     }
-    if (this.cacheLimitGb <= 0) await rmCache();
+    if (this.cacheLimitGb <= 0) await rmCache(this.cacheDir);
     else await this.pruneCache();
   }
 
@@ -395,12 +506,12 @@ class Engine {
       return this._serveSubtitle(res, subM[2]);
     }
 
-    const m = /^\/(file|stream|download)\/(\d+)$/.exec(url.pathname);
+    const m = /^\/(file|stream|download|local)\/(\d+)$/.exec(url.pathname);
     if (!m || !this.active || String(this.active.id) !== m[2]) {
       res.writeHead(404);
       return res.end();
     }
-    if (m[1] === 'file') return this._serveFile(req, res, false);
+    if (m[1] === 'file' || m[1] === 'local') return this._serveFile(req, res, false);
     if (m[1] === 'download') return this._serveFile(req, res, true);
 
     const start = Math.max(0, parseFloat(url.searchParams.get('start')) || 0);
@@ -422,8 +533,8 @@ class Engine {
         const sf = this.active.subFiles[idx];
         if (!sf) { res.writeHead(404); return res.end(); }
         const ext = path.extname(sf.name).toLowerCase();
-        const raw = await readTorrentFileText(sf);
-        vtt = ext === '.vtt' ? raw : srtToVtt(raw);
+        const raw = sf.localPath ? await fs.promises.readFile(sf.localPath, 'utf8') : await readTorrentFileText(sf);
+        vtt = ext === '.vtt' ? raw : (ext === '.ass' || ext === '.ssa') ? assToVtt(raw) : srtToVtt(raw);
       } else if (subId.startsWith('emb_')) {
         const streamIndex = Number(subId.slice(4));
         vtt = await extractSubtitleVtt(this.active.fileUrl, streamIndex);
@@ -476,7 +587,7 @@ class Engine {
     res.writeHead(status, headers);
     if (req.method === 'HEAD') return res.end();
 
-    const stream = file.createReadStream({ start, end });
+    const stream = file.localPath ? fs.createReadStream(file.localPath, { start, end }) : file.createReadStream({ start, end });
     pipeline(stream, res, () => {});
     res.on('close', () => stream.destroy());
   }

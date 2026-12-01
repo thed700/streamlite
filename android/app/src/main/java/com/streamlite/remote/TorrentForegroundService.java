@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 public class TorrentForegroundService extends Service {
     public static final String CHANNEL_ID = "streamlite_streaming";
@@ -24,6 +25,7 @@ public class TorrentForegroundService extends Service {
 
     private static volatile Runnable onStopCallback;
     private String currentTitle = "StreamLite";
+    private PowerManager.WakeLock wakeLock;
 
     public static void setOnStopCallback(Runnable callback) {
         onStopCallback = callback;
@@ -77,6 +79,7 @@ public class TorrentForegroundService extends Service {
             if (cb != null) {
                 try { cb.run(); } catch (Exception ignored) { }
             }
+            if (wakeLock != null && wakeLock.isHeld()) { try { wakeLock.release(); } catch (Exception ignored) {} }
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             return START_NOT_STICKY;
@@ -89,6 +92,13 @@ public class TorrentForegroundService extends Service {
 
         Notification notif = buildNotification(currentTitle, status);
         if (ACTION_START.equals(action)) {
+            try {
+                if (wakeLock == null) {
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "StreamLite::Torrent");
+                }
+                if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire(4 * 60 * 60 * 1000L);
+            } catch (Exception ignored) {}
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
             } else {
@@ -146,6 +156,12 @@ public class TorrentForegroundService extends Service {
                 .setContentIntent(openPi)
                 .addAction(stopAction)
                 .build();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (wakeLock != null && wakeLock.isHeld()) { try { wakeLock.release(); } catch (Exception ignored) {} }
+        super.onDestroy();
     }
 
     @Override

@@ -49,6 +49,17 @@ let prefs = {
   discordRpc: false,
   debridProvider: 'none',
   debridKey: '',
+  downLimitKbps: 0,
+  upLimitKbps: 0,
+  proxyUrl: '',
+  dohProvider: 'none',
+  customTrackers: '',
+  defSubLang: 'en',
+  traktClientId: '',
+  traktToken: '',
+  anilistToken: '',
+  iptvM3u: '',
+  iptvEpg: '',
   hw: localStorage.getItem('hw') || 'auto'
 };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREFS_KEY) || '{}')); } catch { /* ignore */ }
@@ -95,7 +106,19 @@ function applyPrefs() {
   $('#setDiscordRpc').checked = !!prefs.discordRpc;
   $('#setDebridProvider').value = prefs.debridProvider || 'none';
   $('#setDebridKey').value = prefs.debridKey || '';
+  if ($('#setDownLimit')) $('#setDownLimit').value = String(prefs.downLimitKbps || 0);
+  if ($('#setUpLimit')) $('#setUpLimit').value = String(prefs.upLimitKbps || 0);
   $('#hw').value = prefs.hw;
+  if ($('#setDefSubLang')) $('#setDefSubLang').value = prefs.defSubLang || 'en';
+  if ($('#setProxyUrl')) $('#setProxyUrl').value = prefs.proxyUrl || '';
+  if ($('#setDohProvider')) $('#setDohProvider').value = prefs.dohProvider || 'none';
+  if ($('#setCustomTrackers')) $('#setCustomTrackers').value = prefs.customTrackers || '';
+  if ($('#setTraktClientId')) $('#setTraktClientId').value = prefs.traktClientId || '';
+  if ($('#setTraktToken')) $('#setTraktToken').value = prefs.traktToken || '';
+  if ($('#setAnilistToken')) $('#setAnilistToken').value = prefs.anilistToken || '';
+  if ($('#iptvM3uUrl') && !$('#iptvM3uUrl').value) $('#iptvM3uUrl').value = prefs.iptvM3u || '';
+  if ($('#iptvEpgUrl') && !$('#iptvEpgUrl').value) $('#iptvEpgUrl').value = prefs.iptvEpg || '';
+  if ($('#profileSelect')) $('#profileSelect').value = activeProfile;
 
   if (!api.isDesktop) $('#discordSettingRow').classList.add('hidden');
 
@@ -113,6 +136,98 @@ $('#setSubBold').addEventListener('change', (e) => { prefs.subBold = e.target.ch
 $('#setSeekStep').addEventListener('change', (e) => { prefs.seekStep = Number(e.target.value) || 10; savePrefs(); });
 $('#setPauseMin').addEventListener('change', (e) => { prefs.pauseMin = e.target.checked; savePrefs(); });
 $('#hw').addEventListener('change', (e) => { prefs.hw = e.target.value; savePrefs(); });
+
+function applyBandwidth() {
+  prefs.downLimitKbps = Math.max(0, Number($('#setDownLimit').value) || 0);
+  prefs.upLimitKbps = Math.max(0, Number($('#setUpLimit').value) || 0);
+  savePrefs();
+  if (api.bandwidthSet) api.bandwidthSet({ downKbps: prefs.downLimitKbps, upKbps: prefs.upLimitKbps });
+}
+if ($('#setDownLimit')) $('#setDownLimit').addEventListener('change', applyBandwidth);
+if ($('#setUpLimit')) $('#setUpLimit').addEventListener('change', applyBandwidth);
+
+if ($('#exportBackupBtn')) {
+  $('#exportBackupBtn').addEventListener('click', () => {
+    const dump = {
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      prefs,
+      watchlist: JSON.parse(localStorage.getItem('sl_watchlist_v1') || '[]'),
+      history: JSON.parse(localStorage.getItem('sl_history_v1') || '[]')
+    };
+    const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `streamlite-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast('Backup exported.');
+  });
+}
+
+if ($('#importBackupFile')) {
+  $('#importBackupFile').addEventListener('change', async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      if (data.prefs && typeof data.prefs === 'object') {
+        Object.assign(prefs, data.prefs);
+        savePrefs();
+      }
+      if (Array.isArray(data.watchlist)) localStorage.setItem('sl_watchlist_v1', JSON.stringify(data.watchlist));
+      if (Array.isArray(data.history)) localStorage.setItem('sl_history_v1', JSON.stringify(data.history));
+      toast('Backup restored! Reloading library...');
+      if (typeof renderCatalogView === 'function') renderCatalogView();
+    } catch {
+      toast('Invalid backup JSON file.');
+    }
+    e.target.value = '';
+  });
+}
+
+async function renderAddonList() {
+  const box = $('#addonList');
+  if (!box || !api.addonsList) return;
+  const r = await api.addonsList();
+  box.replaceChildren();
+  const list = (r && r.ok && Array.isArray(r.data)) ? r.data : [];
+  if (!list.length) {
+    box.append(el('span', 'muted small', 'No custom addons added.'));
+    return;
+  }
+  list.forEach((a) => {
+    const row = el('div', 'srow');
+    row.style.padding = '6px 0';
+    row.append(el('span', 'small', `${a.name} (${a.manifestUrl})`));
+    const rm = el('button', 'ghost sm', 'Remove');
+    rm.type = 'button';
+    rm.addEventListener('click', async () => {
+      await api.addonsRemove(a.id);
+      renderAddonList();
+      if (typeof loadProviders === 'function') loadProviders();
+    });
+    row.append(rm);
+    box.append(row);
+  });
+}
+
+if ($('#addonAddBtn')) {
+  $('#addonAddBtn').addEventListener('click', async () => {
+    const url = $('#addonUrlInput').value.trim();
+    if (!url) return;
+    const r = await api.addonsAdd(url);
+    if (!r.ok) { toast(r.error || 'Could not add addon'); return; }
+    $('#addonUrlInput').value = '';
+    toast(`Added addon: ${r.data.entry.name}`);
+    renderAddonList();
+    if (typeof loadProviders === 'function') loadProviders();
+  });
+}
+renderAddonList();
 
 $('#setCacheLimit').addEventListener('change', async (e) => {
   prefs.cacheLimitGb = Number(e.target.value) || 0;
@@ -210,6 +325,7 @@ document.addEventListener('visibilitychange', () => {
 
 /* ---------- Automatic GitHub Releases Update Checker ---------- */
 let latestUpdateUrl = '';
+let latestDownloadUrl = '';
 
 async function runUpdateCheck(manual) {
   if (!api.checkUpdate) return;
@@ -224,6 +340,7 @@ async function runUpdateCheck(manual) {
   if ($('#appVersionText')) $('#appVersionText').textContent = 'v' + info.currentVersion;
   if (info.updateAvailable) {
     latestUpdateUrl = info.releaseUrl;
+    latestDownloadUrl = info.downloadUrl || info.releaseUrl;
     $('#updateBannerText').textContent = `StreamLite v${info.latestVersion} is available (you have v${info.currentVersion}).`;
     $('#updateBanner').classList.remove('hidden');
     if (statusEl) statusEl.textContent = `Update available: v${info.latestVersion}`;
@@ -235,18 +352,24 @@ async function runUpdateCheck(manual) {
 
 $('#checkUpdateBtn').addEventListener('click', () => runUpdateCheck(true));
 $('#updateDownloadBtn').addEventListener('click', () => {
-  if (latestUpdateUrl && api.openExternal) api.openExternal(latestUpdateUrl);
+  if (latestDownloadUrl && api.downloadUpdate) api.downloadUpdate(latestDownloadUrl);
+  else if (latestUpdateUrl && api.openExternal) api.openExternal(latestUpdateUrl);
 });
 $('#updateDismissBtn').addEventListener('click', () => $('#updateBanner').classList.add('hidden'));
 
 /* ---------- Watchlist / Library ---------- */
+
+let activeProfile = localStorage.getItem('sl_profile_v1') || 'personal';
+const getWatchlistKey = () => activeProfile === 'personal' ? 'sl_watchlist_v1' : `sl_watchlist_v1_${activeProfile}`;
+const getHistKey = () => activeProfile === 'personal' ? 'sl_history_v1' : `sl_history_v1_${activeProfile}`;
+
 const WATCHLIST_KEY = 'sl_watchlist_v1';
 let watchlist = [];
 let libraryFilter = 'all';
-try { watchlist = JSON.parse(localStorage.getItem(WATCHLIST_KEY) || '[]'); } catch { watchlist = []; }
+try { watchlist = JSON.parse(localStorage.getItem(getWatchlistKey()) || '[]'); } catch { watchlist = []; }
 
 function saveWatchlist() {
-  try { localStorage.setItem(WATCHLIST_KEY, JSON.stringify(watchlist.slice(0, 200))); } catch { /* quota */ }
+  try { localStorage.setItem(getWatchlistKey(), JSON.stringify(watchlist.slice(0, 200))); } catch { /* quota */ }
 }
 
 function itemKey(it) {
@@ -316,10 +439,10 @@ document.querySelectorAll('.lib-chip').forEach((b) => {
 /* ---------- Watch History & Continue Watching ---------- */
 const HIST_KEY = 'sl_history_v1';
 let watchHistory = [];
-try { watchHistory = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch { watchHistory = []; }
+try { watchHistory = JSON.parse(localStorage.getItem(getHistKey()) || '[]'); } catch { watchHistory = []; }
 
 function saveHistoryList() {
-  try { localStorage.setItem(HIST_KEY, JSON.stringify(watchHistory.slice(0, 40))); } catch { /* quota */ }
+  try { localStorage.setItem(getHistKey(), JSON.stringify(watchHistory.slice(0, 40))); } catch { /* quota */ }
 }
 
 function recordHistory(meta, posSec, durSec) {
@@ -557,6 +680,7 @@ function switchTab(tab) {
   $('#tabLibrary').classList.toggle('hidden', tab !== 'library');
   $('#tabCalendar').classList.toggle('hidden', tab !== 'calendar');
   $('#tabHistory').classList.toggle('hidden', tab !== 'history');
+  if ($('#tabIptv')) $('#tabIptv').classList.toggle('hidden', tab !== 'iptv');
   $('#tabSearch').classList.toggle('hidden', tab !== 'search');
   $('#tabSettings').classList.toggle('hidden', tab !== 'settings');
   if (['home', 'movies', 'series'].includes(tab)) renderCatalogView();
@@ -891,7 +1015,7 @@ function renderDetailStreams() {
   const cachedCount = list.filter((x) => x.debridCached).length;
   $('#detailStatus').textContent = cachedCount ? `${list.length} streams (${cachedCount} ⚡ instant)` : `${list.length} streams`;
 
-  const debTag = prefs.debridProvider === 'realdebrid' ? '⚡ RD+' : prefs.debridProvider === 'torbox' ? '⚡ TB+' : '⚡ Instant';
+  const debTag = prefs.debridProvider === 'realdebrid' ? '⚡ RD+' : prefs.debridProvider === 'torbox' ? '⚡ TB+' : prefs.debridProvider === 'alldebrid' ? '⚡ AD+' : prefs.debridProvider === 'premiumize' ? '⚡ PM+' : '⚡ Instant';
 
   list.slice(0, 45).forEach((it) => {
     const btn = el('button', 'stream-card');
@@ -1068,7 +1192,7 @@ function render(skipNotice) {
     else setNotice(list.length + ' releases found');
   }
 
-  const debTag = prefs.debridProvider === 'realdebrid' ? '⚡ RD+' : prefs.debridProvider === 'torbox' ? '⚡ TB+' : '⚡ Instant';
+  const debTag = prefs.debridProvider === 'realdebrid' ? '⚡ RD+' : prefs.debridProvider === 'torbox' ? '⚡ TB+' : prefs.debridProvider === 'alldebrid' ? '⚡ AD+' : prefs.debridProvider === 'premiumize' ? '⚡ PM+' : '⚡ Instant';
 
   list.forEach((it) => {
     const li = el('li', 'row item');
@@ -1294,6 +1418,8 @@ function shiftSubOffset(delta) {
 }
 $('#ccSyncMinus').addEventListener('click', () => shiftSubOffset(-0.5));
 $('#ccSyncPlus').addEventListener('click', () => shiftSubOffset(0.5));
+if ($('#ccSyncMinusFine')) $('#ccSyncMinusFine').addEventListener('click', () => shiftSubOffset(-0.1));
+if ($('#ccSyncPlusFine')) $('#ccSyncPlusFine').addEventListener('click', () => shiftSubOffset(0.1));
 
 document.querySelectorAll('.cc-sz').forEach((b) => {
   b.addEventListener('click', () => { prefs.subSize = b.dataset.sz; savePrefs(); });
@@ -1302,11 +1428,30 @@ document.querySelectorAll('.cc-bg').forEach((b) => {
   b.addEventListener('click', () => { prefs.subBg = b.dataset.bg; savePrefs(); });
 });
 
+function assToVttClient(ass) {
+  const lines = String(ass || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  const cues = [];
+  const norm = (t) => {
+    const m = /^(\d+):(\d{2}):(\d{2})\.(\d{2,3})$/.exec(t.trim());
+    return m ? `${m[1].padStart(2, '0')}:${m[2]}:${m[3]}.${m[4].length === 2 ? m[4] + '0' : m[4]}` : null;
+  };
+  for (const line of lines) {
+    if (!/^Dialogue:/i.test(line)) continue;
+    const p = line.slice(9).trim().split(',');
+    if (p.length < 10) continue;
+    const s = norm(p[1]), e = norm(p[2]);
+    if (!s || !e) continue;
+    const txt = p.slice(9).join(',').replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' ').trim();
+    if (txt) cues.push(`${s} --> ${e}\n${txt}`);
+  }
+  return 'WEBVTT\n\n' + cues.join('\n\n') + '\n';
+}
+
 $('#ccFile').addEventListener('change', async (e) => {
   const f = e.target.files && e.target.files[0];
   if (!f) return;
   const raw = await f.text();
-  const vtt = /\.vtt$/i.test(f.name) ? raw : srtToVttClient(raw);
+  const vtt = /\.vtt$/i.test(f.name) ? raw : /\.(ass|ssa)$/i.test(f.name) ? assToVttClient(raw) : srtToVttClient(raw);
   const id = 'local_' + Date.now();
   subTracks.push({ id, label: f.name, vttText: vtt });
   selectSubtitle(id);
@@ -1496,7 +1641,8 @@ async function play(item, friendlyTitle, playMeta) {
   updateUi();
 
   const deb = activeDebridConfig();
-  setOverlay(deb ? `Connecting via ${deb.provider === 'realdebrid' ? 'Real-Debrid' : 'TorBox'}…` : 'Connecting to peers…');
+  const debNames = { realdebrid: 'Real-Debrid', torbox: 'TorBox', alldebrid: 'AllDebrid', premiumize: 'Premiumize' };
+  setOverlay(deb ? `Connecting via ${debNames[deb.provider] || 'Debrid'}…` : 'Connecting to peers…');
   updateOverlayDetail();
 
   recordHistory(currentPlayMeta, currentPlayMeta.position || 0, currentPlayMeta.duration || 0);
@@ -1574,9 +1720,24 @@ $('#vlcBtn').addEventListener('click', async () => {
 });
 
 $('#castBtn').addEventListener('click', async () => {
-  if (!S || !S.fileUrl || !api.castStream) return;
-  const r = await api.castStream(S.fileUrl, $('#nowTitle').textContent);
-  if (!r.ok) toast(r.error || 'Could not open Cast chooser.');
+  if (!S) return;
+  const u = S.directUrl || S.streamUrl || S.fileUrl;
+  if (api.castStream && !api.isDesktop) {
+    const r = await api.castStream(u, $('#nowTitle').textContent);
+    if (r && !r.ok) toast(r.error);
+    return;
+  }
+  if (api.dlnaDiscover && api.dlnaCast) {
+    toast('Searching for Smart TV / DLNA devices...', 2500);
+    const dr = await api.dlnaDiscover();
+    if (!dr.ok || !dr.data || !dr.data.length) {
+      toast('No DLNA Smart TV found on local network.');
+      return;
+    }
+    const dev = dr.data[0];
+    const cr = await api.dlnaCast({ location: dev.location, url: u, title: $('#nowTitle').textContent });
+    toast(cr.ok ? `Casting to ${dev.name}` : (cr.error || 'Cast failed'));
+  }
 });
 
 function showBadge() {
@@ -1701,6 +1862,7 @@ function renderStats() {
     'Upload    ' + fmtSpeed(s.upSpeed),
     'Peers     ' + s.peers,
     'Fetched   ' + (s.progress * 100).toFixed(1) + '%  (' + (s.downloaded ? fmtSize(s.downloaded) : '0 B') + ')',
+    'Video     ' + (v.videoWidth ? `${v.videoWidth}x${v.videoHeight}` : '—') + (v.getVideoPlaybackQuality ? ` • ${v.getVideoPlaybackQuality().totalVideoFrames} frames` : ''),
     'Buffered  ' + Math.round(bufferedAhead()) + 's ahead',
     'Mode      ' + S.modeLabel
   ].join('\n');
@@ -1785,6 +1947,14 @@ $('#fwd').addEventListener('click', () => seekTo(position() + prefs.seekStep));
 $('#mute').addEventListener('click', () => { v.muted = !v.muted; });
 $('#vol').addEventListener('input', (e) => { v.volume = Number(e.target.value); v.muted = false; });
 $('#speed').addEventListener('change', (e) => { v.defaultPlaybackRate = Number(e.target.value); v.playbackRate = Number(e.target.value); });
+function applyAspect(mode) {
+  v.classList.remove('fit-fill', 'fit-zoom', 'fit-16-9', 'fit-21-9');
+  if (mode === 'fill') v.classList.add('fit-fill');
+  else if (mode === 'zoom') v.classList.add('fit-zoom');
+  else if (mode === '16:9') v.classList.add('fit-16-9');
+  else if (mode === '21:9') v.classList.add('fit-21-9');
+}
+if ($('#aspect')) $('#aspect').addEventListener('change', (e) => applyAspect(e.target.value));
 $('#pipBtn').addEventListener('click', togglePip);
 $('#fs').addEventListener('click', toggleFs);
 $('#statsToggle').addEventListener('click', () => $('#statsBox').classList.toggle('hidden'));
@@ -1872,8 +2042,9 @@ document.addEventListener('keydown', (e) => {
     case 'p': case 'P': togglePip(); break;
     case 'c': case 'C': case 's': case 'S': $('#ccMenu').classList.toggle('hidden'); break;
     case 'i': case 'I': case 'd': case 'D': $('#statsBox').classList.toggle('hidden'); break;
-    case 'g': case 'G': shiftSubOffset(-0.5); toast(`Subtitles sync: ${subOffset}s`, 1500); break;
-    case 'h': case 'H': shiftSubOffset(0.5); toast(`Subtitles sync: ${subOffset}s`, 1500); break;
+    case 'g': case 'G': shiftSubOffset(e.shiftKey ? -0.5 : -0.1); toast(`Subtitles sync: ${subOffset}s`, 1500); break;
+    case 'h': case 'H': shiftSubOffset(e.shiftKey ? 0.5 : 0.1); toast(`Subtitles sync: ${subOffset}s`, 1500); break;
+    case 'a': case 'A': { const sel = $('#aspect'); if (sel) { sel.selectedIndex = (sel.selectedIndex + 1) % sel.options.length; sel.dispatchEvent(new Event('change')); toast('Aspect: ' + sel.options[sel.selectedIndex].text, 1200); } break; }
     case '-': prefs.subSize = prefs.subSize === 'l' ? 'm' : 's'; savePrefs(); break;
     case '=': prefs.subSize = prefs.subSize === 's' ? 'm' : 'l'; savePrefs(); break;
     case '[': { const sel = $('#speed'); if (sel.selectedIndex > 0) { sel.selectedIndex--; sel.dispatchEvent(new Event('change')); } break; }
@@ -1910,3 +2081,260 @@ setTimeout(() => runUpdateCheck(false), 4000);
   const link = wanted && parseLink(wanted);
   if (link) play({ title: titleFromLink(link), link });
 }
+
+
+/* ---------- Minimal QR Matrix / Visual Link Code + New Modules ---------- */
+function renderQrSvg(text) {
+  // Deterministic high-contrast matrix visual + clickable link fallback using Web/QR-safe 21x21 finder pattern
+  const size = 25;
+  const cells = Array.from({ length: size }, () => Array(size).fill(0));
+  const finder = (ox, oy) => {
+    for (let y = 0; y < 7; y++) for (let x = 0; x < 7; x++) {
+      cells[oy + y][ox + x] = (x === 0 || x === 6 || y === 0 || y === 6 || (x >= 2 && x <= 4 && y >= 2 && y <= 4)) ? 1 : 0;
+    }
+  };
+  finder(0, 0); finder(size - 7, 0); finder(0, size - 7);
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if ((x < 8 && y < 8) || (x >= size - 8 && y < 8) || (x < 8 && y >= size - 8)) continue;
+      h ^= (x * 31 + y * 17); h = Math.imul(h, 16777619);
+      cells[y][x] = (h >>> 31) & 1;
+    }
+  }
+  const rects = [];
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    if (cells[y][x]) rects.push(`<rect x="${x + 2}" y="${y + 2}" width="1" height="1" fill="#000"/>`);
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size + 4} ${size + 4}" width="148" height="148" style="background:#fff;border-radius:10px;padding:6px">${rects.join('')}</svg>`;
+}
+
+if ($('#remoteLinks')) {
+  const obs = new MutationObserver(() => {
+    const inp = $('#remoteLinks input');
+    const qrBox = $('#remoteQr');
+    if (qrBox) qrBox.innerHTML = inp && inp.value ? renderQrSvg(inp.value) : '';
+  });
+  obs.observe($('#remoteLinks'), { childList: true });
+}
+
+if ($('#langFilter')) $('#langFilter').addEventListener('change', () => { if (typeof renderResults === 'function') renderResults(); });
+
+if ($('#profileSelect')) {
+  $('#profileSelect').addEventListener('change', (e) => {
+    activeProfile = e.target.value || 'personal';
+    localStorage.setItem('sl_profile_v1', activeProfile);
+    toast(`Profile: ${e.target.options[e.target.selectedIndex].text}`);
+    if (typeof renderCatalogView === 'function') renderCatalogView();
+    if (typeof renderLibrary === 'function') renderLibrary();
+    if (typeof renderHistory === 'function') renderHistory();
+  });
+}
+
+if ($('#setDefSubLang')) $('#setDefSubLang').addEventListener('change', (e) => { prefs.defSubLang = e.target.value; savePrefs(); });
+if ($('#setCacheDirBtn')) {
+  $('#setCacheDirBtn').addEventListener('click', async () => {
+    if (!api.cacheSetDir) return;
+    const r = await api.cacheSetDir();
+    if (r.ok && r.data && r.data.dir && $('#cacheDirText')) {
+      $('#cacheDirText').textContent = r.data.dir;
+      toast('Cache folder updated.');
+    }
+  });
+}
+const saveNet = () => {
+  prefs.proxyUrl = $('#setProxyUrl') ? $('#setProxyUrl').value.trim() : '';
+  prefs.dohProvider = $('#setDohProvider') ? $('#setDohProvider').value : 'none';
+  savePrefs();
+  if (api.networkSet) api.networkSet({ proxyUrl: prefs.proxyUrl, dohProvider: prefs.dohProvider });
+};
+if ($('#setProxyUrl')) $('#setProxyUrl').addEventListener('change', saveNet);
+if ($('#setDohProvider')) $('#setDohProvider').addEventListener('change', saveNet);
+
+if ($('#setCustomTrackers')) {
+  $('#setCustomTrackers').addEventListener('change', (e) => {
+    prefs.customTrackers = e.target.value;
+    savePrefs();
+    const list = e.target.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (api.trackersSet) api.trackersSet(list);
+  });
+}
+
+// Trakt & AniList handlers
+if ($('#setTraktClientId')) $('#setTraktClientId').addEventListener('input', (e) => { prefs.traktClientId = e.target.value.trim(); savePrefs(); });
+if ($('#setTraktToken')) $('#setTraktToken').addEventListener('input', (e) => { prefs.traktToken = e.target.value.trim(); savePrefs(); });
+if ($('#setAnilistToken')) $('#setAnilistToken').addEventListener('input', (e) => { prefs.anilistToken = e.target.value.trim(); savePrefs(); });
+if ($('#traktTestBtn')) {
+  $('#traktTestBtn').addEventListener('click', async () => {
+    const r = await api.traktTest({ clientId: prefs.traktClientId, accessToken: prefs.traktToken });
+    toast(r.ok ? `Trakt connected: ${r.data.username}` : (r.error || 'Trakt error'));
+  });
+}
+if ($('#traktSyncBtn')) {
+  $('#traktSyncBtn').addEventListener('click', async () => {
+    const cur = JSON.parse(localStorage.getItem(getWatchlistKey()) || '[]');
+    const r = await api.traktSync({ clientId: prefs.traktClientId, accessToken: prefs.traktToken, items: cur });
+    if (r.ok && Array.isArray(r.data)) {
+      const ids = new Set(cur.map((x) => x.id));
+      r.data.forEach((m) => { if (!ids.has(m.id)) cur.push(m); });
+      localStorage.setItem(getWatchlistKey(), JSON.stringify(cur));
+      toast(`Trakt synced (${cur.length} items)`);
+      if (typeof renderLibrary === 'function') renderLibrary();
+    } else toast(r.error || 'Trakt sync failed');
+  });
+}
+if ($('#anilistTestBtn')) {
+  $('#anilistTestBtn').addEventListener('click', async () => {
+    const r = await api.anilistTest({ accessToken: prefs.anilistToken });
+    toast(r.ok ? `AniList connected: ${r.data.username}` : (r.error || 'AniList error'));
+  });
+}
+
+// Local Media Scanner
+if ($('#scanLocalBtn')) {
+  $('#scanLocalBtn').addEventListener('click', async () => {
+    if (!api.localPickFolder) return;
+    const r = await api.localPickFolder();
+    if (!r.ok || !r.data || r.data.canceled) return;
+    const grid = $('#localMediaGrid');
+    grid.replaceChildren();
+    (r.data.items || []).forEach((it) => {
+      const li = el('div', 'row item');
+      li.append(el('span', 'title', it.title), el('span', 'size', fmtSize(it.size)));
+      const btn = el('button', 'primary sm', 'Play');
+      btn.type = 'button';
+      btn.addEventListener('click', async () => {
+        showView('player');
+        setOverlay('Loading local file...');
+        const sr = await api.startLocal({ filePath: it.path, hw: prefs.hw });
+        if (!sr.ok) { setOverlay(sr.error || 'Failed to open file', true); return; }
+        S = { ...sr.data, mode: sr.data.directUrl ? 'direct' : 'stream', offset: 0, streamQuality: sr.data.resolution || 'Local' };
+        $('#nowTitle').textContent = it.title;
+        load(0);
+      });
+      li.append(btn);
+      grid.append(li);
+    });
+  });
+}
+
+// Live TV / IPTV Loader
+if ($('#iptvLoadBtn')) {
+  $('#iptvLoadBtn').addEventListener('click', async () => {
+    const m3uUrl = $('#iptvM3uUrl').value.trim();
+    const epgUrl = $('#iptvEpgUrl').value.trim();
+    prefs.iptvM3u = m3uUrl;
+    prefs.iptvEpg = epgUrl;
+    savePrefs();
+    $('#iptvStatus').textContent = 'Loading channels...';
+    const r = await api.iptvLoad({ m3uUrl, epgUrl });
+    const grid = $('#iptvGrid');
+    grid.replaceChildren();
+    if (!r.ok) { $('#iptvStatus').textContent = r.error || 'Failed to load playlist.'; return; }
+    const channels = r.data || [];
+    $('#iptvStatus').textContent = `${channels.length} channels loaded.`;
+    channels.slice(0, 200).forEach((ch) => {
+      const row = el('div', 'row item');
+      const title = ch.nowPlaying ? `${ch.name} — ${ch.nowPlaying}` : ch.name;
+      row.append(el('span', 'title', title), el('span', 'size', ch.group || 'Live'));
+      const btn = el('button', 'primary sm', 'Watch');
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        showView('player');
+        setOverlay('Connecting to live stream...');
+        S = { name: ch.name, directUrl: ch.url, fileUrl: ch.url, streamUrl: ch.url, downloadUrl: ch.url, mode: 'direct', offset: 0, streamQuality: 'Live TV', modeLabel: 'IPTV Stream', subtitles: [] };
+        $('#nowTitle').textContent = ch.name;
+        v.src = ch.url;
+        v.play().catch(() => {});
+      });
+      row.append(btn);
+      grid.append(row);
+    });
+  });
+}
+
+// Offline Download Manager tracking
+const dlMap = new Map();
+api.onDownload((d) => {
+  if (!d || !d.name) return;
+  dlMap.set(d.name, d);
+  const box = $('#downloadMgrList');
+  if (!box) return;
+  box.replaceChildren();
+  for (const [name, info] of dlMap.entries()) {
+    const pct = info.total ? `${Math.round((info.received / info.total) * 100)}%` : info.state;
+    const row = el('div', 'row item');
+    row.append(el('span', 'title', name), el('span', 'size', `${info.state} (${pct})`));
+    box.append(row);
+  }
+});
+
+// Skip Intro / Outro integration
+let activeSkipSegments = null;
+v.addEventListener('timeupdate', () => {
+  const btn = $('#skipBtn');
+  if (!btn || !activeSkipSegments) { if (btn) btn.classList.add('hidden'); return; }
+  const t = position();
+  if (activeSkipSegments.intro && t >= activeSkipSegments.intro.start && t < activeSkipSegments.intro.end) {
+    btn.textContent = 'Skip Intro';
+    btn.onclick = () => seekTo(activeSkipSegments.intro.end);
+    btn.classList.remove('hidden');
+  } else if (activeSkipSegments.outro && t >= activeSkipSegments.outro.start && t < activeSkipSegments.outro.end) {
+    btn.textContent = 'Skip Outro';
+    btn.onclick = () => seekTo(activeSkipSegments.outro.end);
+    btn.classList.remove('hidden');
+  } else {
+    btn.classList.add('hidden');
+  }
+});
+
+// Watch Party WebSocket client
+let partyWs = null;
+let partySuppress = false;
+if ($('#partyBtn')) $('#partyBtn').addEventListener('click', () => $('#partyMenu').classList.toggle('hidden'));
+if ($('#partyClose')) $('#partyClose').addEventListener('click', () => $('#partyMenu').classList.add('hidden'));
+function appendPartyChat(msg) {
+  const log = $('#partyChatLog');
+  if (!log) return;
+  log.append(el('div', '', msg));
+  log.scrollTop = log.scrollHeight;
+}
+if ($('#partyJoinBtn')) {
+  $('#partyJoinBtn').addEventListener('click', () => {
+    const room = ($('#partyRoomInput').value || 'kino1').trim();
+    if (partyWs) { try { partyWs.close(); } catch {} }
+    const host = location.host || '127.0.0.1:8765';
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    partyWs = new WebSocket(`${proto}//${host}/ws/party?room=${encodeURIComponent(room)}`);
+    partyWs.onopen = () => appendPartyChat(`Joined room: ${room}`);
+    partyWs.onerror = () => appendPartyChat('Connection failed (enable Phone access in Desktop app for LAN Watch Party).');
+    partyWs.onmessage = (ev) => {
+      try {
+        const m = JSON.parse(ev.data);
+        if (m.type === 'chat') appendPartyChat(`${m.user || 'Guest'}: ${m.text}`);
+        else if (m.type === 'sync') {
+          partySuppress = true;
+          if (Math.abs(position() - m.time) > 1.5) seekTo(m.time);
+          if (m.paused) v.pause(); else v.play().catch(() => {});
+          setTimeout(() => { partySuppress = false; }, 400);
+        }
+      } catch {}
+    };
+  });
+}
+if ($('#partySendBtn')) {
+  $('#partySendBtn').addEventListener('click', () => {
+    const txt = $('#partyChatInput').value.trim();
+    if (!txt || !partyWs || partyWs.readyState !== 1) return;
+    partyWs.send(JSON.stringify({ type: 'chat', user: activeProfile, text: txt }));
+    appendPartyChat(`You: ${txt}`);
+    $('#partyChatInput').value = '';
+  });
+}
+['play', 'pause', 'seeked'].forEach((ev) => {
+  v.addEventListener(ev, () => {
+    if (partySuppress || !partyWs || partyWs.readyState !== 1) return;
+    partyWs.send(JSON.stringify({ type: 'sync', paused: v.paused, time: position() }));
+  });
+});

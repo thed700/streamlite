@@ -46,6 +46,33 @@
     }
   }
 
+
+  async function clientIptvLoad({ m3uUrl }) {
+    try {
+      const res = await fetch(m3uUrl, { signal: AbortSignal.timeout(12000) });
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const lines = (await res.text()).replace(/\r\n?/g, '\n').split('\n');
+      const channels = [];
+      let cur = null;
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (line.startsWith('#EXTINF:')) {
+          const nameM = /,([^,]+)$/.exec(line);
+          const logoM = /tvg-logo="([^"]*)"/i.exec(line);
+          const groupM = /group-title="([^"]*)"/i.exec(line);
+          cur = { name: nameM ? nameM[1].trim() : 'Channel', logo: logoM ? logoM[1].trim() : '', group: groupM ? groupM[1].trim() : 'Live TV' };
+        } else if (!line.startsWith('#') && /^https?:\/\//i.test(line)) {
+          channels.push({ id: `iptv_${channels.length}`, name: (cur && cur.name) || `Channel ${channels.length + 1}`, logo: (cur && cur.logo) || '', group: (cur && cur.group) || 'Live TV', url: line });
+          cur = null;
+        }
+      }
+      return { ok: true, data: channels.slice(0, 500) };
+    } catch (e) {
+      return { ok: false, error: (e && e.message) || 'IPTV load failed' };
+    }
+  }
+
   // Standalone Android mode: runs directly on the phone/TV without needing a PC!
   if (window.StreamLiteNative) {
     const listeners = { stats: [], status: [] };
@@ -94,6 +121,25 @@
       cacheInfo: async () => callNative('cacheInfo'),
       cacheSet: async (gb) => callNative('setCacheLimit', { limitGb: Number(gb) || 0 }),
       cacheClear: async () => callNative('clearCache'),
+      bandwidthSet: async () => ({ ok: true, data: { downKbps: 0, upKbps: 0 } }),
+      addonsList: async () => ({ ok: true, data: [] }),
+      addonsAdd: async () => ({ ok: false, error: 'Custom addons are available on Desktop.' }),
+      addonsRemove: async () => ({ ok: true, data: [] }),
+      skipSegments: async () => ({ ok: true, data: null }),
+      iptvLoad: clientIptvLoad,
+      networkSet: async () => ({ ok: true }),
+      trackersSet: async () => ({ ok: true }),
+      cacheSetDir: async () => ({ ok: false, error: 'Desktop only' }),
+      dlnaDiscover: async () => ({ ok: true, data: [] }),
+      dlnaCast: async () => ({ ok: false, error: 'Use Cast button on Android' }),
+      localPickFolder: async () => ({ ok: false, error: 'Desktop only' }),
+      localScan: async () => ({ ok: true, data: [] }),
+      traktTest: async () => ({ ok: false, error: 'Desktop only' }),
+      traktScrobble: async () => ({ ok: true }),
+      traktSync: async () => ({ ok: true, data: [] }),
+      anilistTest: async () => ({ ok: false, error: 'Desktop only' }),
+      anilistUpdate: async () => ({ ok: true }),
+      downloadUpdate: async (u) => { window.open(u, '_blank'); return { ok: true }; },
       discordSet: async () => ({ ok: true, data: { enabled: false } }),
       discordUpdate: async () => ({ ok: true }),
       discordClear: async () => ({ ok: true }),
@@ -154,6 +200,25 @@
     cacheInfo: async () => ({ ok: true, data: { limitGb: 0, bytes: 0 } }),
     cacheSet: async () => ({ ok: true, data: { limitGb: 0, bytes: 0 } }),
     cacheClear: async () => ({ ok: true, data: { limitGb: 0, bytes: 0 } }),
+    bandwidthSet: (opts) => call('/api/bandwidth/set', opts),
+    addonsList: () => call('/api/addons/list'),
+    addonsAdd: async () => ({ ok: false, error: 'Manage addons on Desktop.' }),
+    addonsRemove: async () => ({ ok: false, error: 'Manage addons on Desktop.' }),
+      skipSegments: async () => ({ ok: true, data: null }),
+      iptvLoad: clientIptvLoad,
+      networkSet: async () => ({ ok: true }),
+      trackersSet: async () => ({ ok: true }),
+      cacheSetDir: async () => ({ ok: false, error: 'Desktop only' }),
+      dlnaDiscover: async () => ({ ok: true, data: [] }),
+      dlnaCast: async () => ({ ok: false, error: 'Use Cast button on Android' }),
+      localPickFolder: async () => ({ ok: false, error: 'Desktop only' }),
+      localScan: async () => ({ ok: true, data: [] }),
+      traktTest: async () => ({ ok: false, error: 'Desktop only' }),
+      traktScrobble: async () => ({ ok: true }),
+      traktSync: async () => ({ ok: true, data: [] }),
+      anilistTest: async () => ({ ok: false, error: 'Desktop only' }),
+      anilistUpdate: async () => ({ ok: true }),
+      downloadUpdate: async (u) => { window.open(u, '_blank'); return { ok: true }; },
     discordSet: async () => ({ ok: true, data: { enabled: false } }),
     discordUpdate: async () => ({ ok: true }),
     discordClear: async () => ({ ok: true }),

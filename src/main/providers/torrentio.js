@@ -1,6 +1,6 @@
 'use strict';
 
-// Torrentio (Stremio) public JSON stream provider — works great with IMDb IDs or title search via Cinemeta
+// Torrentio (Stremio) public JSON stream provider — supports IMDb IDs (movie & series S:E) or title search via Cinemeta
 const TRACKERS = [
   'udp://tracker.opentrackr.org:1337/announce',
   'udp://open.tracker.cl:1337/announce',
@@ -13,13 +13,31 @@ async function resolveTarget(query) {
   if (/^tt\d{6,}(?::\d+:\d+)?$/i.test(q)) {
     return { type: q.includes(':') ? 'series' : 'movie', id: q };
   }
-  const res = await fetch(`https://v3-cinemeta.strem.io/catalog/movie/top/search=${encodeURIComponent(q)}.json`, {
-    signal: AbortSignal.timeout(8000)
-  });
-  if (!res.ok) return null;
-  const json = await res.json();
-  const first = json && Array.isArray(json.metas) && json.metas[0];
-  return first && first.imdb_id ? { type: 'movie', id: first.imdb_id } : null;
+  const epMatch = /\bS(\d{1,2})E(\d{1,2})\b/i.exec(q) || /\b(\d{1,2})x(\d{1,2})\b/i.exec(q);
+  const cleaned = q
+    .replace(/\bS\d{1,2}E\d{1,2}\b.*/i, '')
+    .replace(/\b\d{1,2}x\d{1,2}\b.*/i, '')
+    .trim();
+  if (!cleaned) return null;
+
+  const order = epMatch ? ['series', 'movie'] : ['movie', 'series'];
+  for (const type of order) {
+    try {
+      const res = await fetch(`https://v3-cinemeta.strem.io/catalog/${type}/top/search=${encodeURIComponent(cleaned)}.json`, {
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const first = json && Array.isArray(json.metas) && json.metas[0];
+      if (first && first.imdb_id) {
+        const id = (type === 'series' && epMatch)
+          ? `${first.imdb_id}:${Number(epMatch[1])}:${Number(epMatch[2])}`
+          : first.imdb_id;
+        return { type, id };
+      }
+    } catch { /* try next */ }
+  }
+  return null;
 }
 
 function parseTorrentioSize(text) {
@@ -38,6 +56,7 @@ function parseSeeds(text) {
 module.exports = {
   id: 'torrentio',
   label: 'Torrentio',
+  resolveTarget,
 
   async search(query) {
     const target = await resolveTarget(query).catch(() => null);
@@ -45,7 +64,7 @@ module.exports = {
 
     const url = `https://torrentio.strem.fun/sort=seeders/stream/${target.type}/${encodeURIComponent(target.id)}.json`;
     const res = await fetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'StreamLite/1.2' },
+      headers: { Accept: 'application/json', 'User-Agent': 'StreamLite/2.0' },
       signal: AbortSignal.timeout(12000)
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

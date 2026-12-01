@@ -1,7 +1,8 @@
 'use strict';
 const { spawn } = require('child_process');
 
-let FFMPEG = require('ffmpeg-static') || 'ffmpeg';
+let FFMPEG = 'ffmpeg';
+try { FFMPEG = require('ffmpeg-static') || 'ffmpeg'; } catch { FFMPEG = 'ffmpeg'; }
 FFMPEG = FFMPEG.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 
 const TEXT_SUB_CODECS = new Set(['subrip', 'srt', 'ass', 'ssa', 'mov_text', 'webvtt', 'text']);
@@ -10,6 +11,7 @@ function parseProbe(text) {
   let video = null;
   let audio = null;
   let tenBit = false;
+  let hdr = false;
   let resolution = '';
   const audioTracks = [];
   const subtitleTracks = [];
@@ -19,6 +21,7 @@ function parseProbe(text) {
     if (!video && !/attached pic/i.test(line) && (m = /Stream #0:(\d+)(?:\(([^)]+)\))?.*?: Video: (\w+)(.*)$/.exec(line))) {
       video = m[3].toLowerCase();
       tenBit = /p10|10le|10be/.test(m[4]);
+      hdr = /bt2020|smpte2084|arib-std-b67/i.test(m[4]);
       const dim = /\b(\d{3,4})x(\d{3,4})\b/.exec(m[4]);
       if (dim) {
         const w = Number(dim[1]);
@@ -57,7 +60,7 @@ function parseProbe(text) {
   const duration = d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + parseFloat(d[3]) : 0;
 
   if (!video && !audio) return null;
-  return { video, audio, tenBit, resolution, duration, audioTracks, subtitleTracks };
+  return { video, audio, tenBit, hdr, resolution, duration, audioTracks, subtitleTracks };
 }
 
 function probe(url, timeoutMs = 45000, signal = null) {
@@ -86,24 +89,30 @@ function probe(url, timeoutMs = 45000, signal = null) {
 const scale = (h) => `scale=-2:'min(${h},ih)'`;
 
 function encoderOrder(hw) {
-  const map = { qsv: 'h264_qsv', nvenc: 'h264_nvenc', amf: 'h264_amf' };
+  const map = { qsv: 'h264_qsv', nvenc: 'h264_nvenc', amf: 'h264_amf', vaapi: 'h264_vaapi' };
   if (hw === 'cpu') return ['libx264'];
   if (map[hw]) return [map[hw], 'libx264'];
+  if (process.platform === 'linux') return ['h264_vaapi', 'h264_qsv', 'h264_nvenc', 'libx264'];
   return ['h264_qsv', 'h264_nvenc', 'h264_amf', 'libx264'];
 }
 
-function videoArgs(enc) {
+function videoArgs(enc, hdr = false) {
+  const sdrColors = hdr
+    ? ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+    : [];
   switch (enc) {
     case 'copy':
       return ['-c:v', 'copy'];
+    case 'h264_vaapi':
+      return ['-vaapi_device', '/dev/dri/renderD128', '-vf', `format=nv12,hwupload,${scale(1080)}`, '-c:v', 'h264_vaapi', '-qp', '24', '-g', '60'];
     case 'h264_qsv':
-      return ['-vf', scale(1080), '-c:v', 'h264_qsv', '-preset', 'veryfast', '-global_quality', '26', '-pix_fmt', 'nv12', '-g', '60'];
+      return ['-vf', scale(1080), '-c:v', 'h264_qsv', '-preset', 'veryfast', '-global_quality', '26', '-pix_fmt', 'nv12', '-g', '60', ...sdrColors];
     case 'h264_nvenc':
-      return ['-vf', scale(1080), '-c:v', 'h264_nvenc', '-preset', 'p2', '-tune', 'll', '-rc', 'vbr', '-cq', '26', '-pix_fmt', 'yuv420p', '-g', '60'];
+      return ['-vf', scale(1080), '-c:v', 'h264_nvenc', '-preset', 'p2', '-tune', 'll', '-rc', 'vbr', '-cq', '26', '-pix_fmt', 'yuv420p', '-g', '60', ...sdrColors];
     case 'h264_amf':
-      return ['-vf', scale(1080), '-c:v', 'h264_amf', '-usage', 'lowlatency', '-quality', 'speed', '-pix_fmt', 'yuv420p', '-g', '60'];
+      return ['-vf', scale(1080), '-c:v', 'h264_amf', '-usage', 'lowlatency', '-quality', 'speed', '-pix_fmt', 'yuv420p', '-g', '60', ...sdrColors];
     default:
-      return ['-vf', scale(720), '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '24', '-pix_fmt', 'yuv420p', '-g', '48'];
+      return ['-vf', `${scale(720)},format=yuv420p`, '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '24', '-pix_fmt', 'yuv420p', '-g', '48', ...sdrColors];
   }
 }
 
@@ -115,7 +124,7 @@ function buildArgs({ input, start, plan, encoder, audioIndex = 0 }) {
   ];
   if (start > 0) args.push('-ss', String(start));
   args.push('-i', input, '-map', '0:v:0', '-map', `0:a:${audioIndex}?`, '-sn', '-dn');
-  args.push(...videoArgs(plan.video === 'copy' ? 'copy' : encoder));
+  args.push(...videoArgs(plan.video === 'copy' ? 'copy' : encoder, !!(plan && (plan.hdr || plan.tenBit))));
   if (plan.audio === 'copy') {
     args.push('-c:a', 'copy');
   } else if (plan.audio === 'aac') {

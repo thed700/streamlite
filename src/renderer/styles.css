@@ -493,3 +493,9 @@ button.icon.active { color: var(--accent-2); }
   .row.item button { grid-column: 2; grid-row: 1 / span 2; }
   #vol { display: none; }
 }
+
+/* Aspect Ratio & Screen Fit Modes */
+video.fit-fill { object-fit: fill; }
+video.fit-zoom { object-fit: cover; }
+video.fit-16-9 { object-fit: cover; aspect-ratio: 16 / 9; }
+video.fit-21-9 { object-fit: cover; aspect-ratio: 21 / 9; max-height: 100%; }

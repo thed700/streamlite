@@ -11,6 +11,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.media.AudioManager;
+import android.view.MotionEvent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -521,6 +523,53 @@ public class MainActivity extends Activity {
         playerView = new PlayerView(this);
         playerView.setUseController(true);
         playerView.setShowSubtitleButton(true);
+        playerView.setOnTouchListener(new View.OnTouchListener() {
+            float startX = 0, startY = 0;
+            boolean dragging = false;
+            int mode = 0; // 1=brightness, 2=volume, 3=seek
+            long basePos = 0;
+            int baseVol = 0;
+            float baseBri = 0.5f;
+            final AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+
+            @Override
+            public boolean onTouch(View vw, MotionEvent ev) {
+                if (exoPlayer == null) return false;
+                int w = vw.getWidth(), h = vw.getHeight();
+                if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                    startX = ev.getX(); startY = ev.getY();
+                    dragging = false; mode = 0;
+                    basePos = exoPlayer.getCurrentPosition();
+                    baseVol = am != null ? am.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
+                    float curB = getWindow().getAttributes().screenBrightness;
+                    baseBri = curB < 0 ? 0.5f : curB;
+                } else if (ev.getAction() == MotionEvent.ACTION_MOVE) {
+                    float dx = ev.getX() - startX, dy = ev.getY() - startY;
+                    if (!dragging && (Math.abs(dx) > 36 || Math.abs(dy) > 36)) {
+                        dragging = true;
+                        if (Math.abs(dx) > Math.abs(dy)) mode = 3;
+                        else mode = startX < w * 0.5f ? 1 : 2;
+                    }
+                    if (dragging) {
+                        if (mode == 1) {
+                            float nb = Math.max(0.05f, Math.min(1f, baseBri - dy / Math.max(200f, h)));
+                            WindowManager.LayoutParams lp = getWindow().getAttributes();
+                            lp.screenBrightness = nb;
+                            getWindow().setAttributes(lp);
+                        } else if (mode == 2 && am != null) {
+                            int maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                            int nv = Math.max(0, Math.min(maxV, baseVol + Math.round((-dy / Math.max(200f, h)) * maxV)));
+                            am.setStreamVolume(AudioManager.STREAM_MUSIC, nv, 0);
+                        } else if (mode == 3) {
+                            long np = Math.max(0, basePos + (long) ((dx / Math.max(200f, w)) * 90000));
+                            exoPlayer.seekTo(np);
+                        }
+                        return true;
+                    }
+                }
+                return false;
+            }
+        });
         nativePlayerWrap.addView(playerView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout topActions = new LinearLayout(this);
@@ -1321,12 +1370,14 @@ public class MainActivity extends Activity {
 
         if (all || "torrentio".equals(provider)) {
             try {
+                Matcher seM = Pattern.compile("(?i)\\bS(\\d{1,2})E(\\d{1,2})\\b").matcher(query);
+                boolean isSeries = seM.find();
                 String cleaned = query.replaceAll("(?i)\\s+S\\d+E\\d+.*", "").trim();
-                boolean isSeries = query.matches("(?i).*\\bS\\d+E\\d+.*");
                 String imdb = resolveImdbId(cleaned, isSeries ? "series" : "movie");
                 if (imdb != null) {
                     String type = isSeries ? "series" : "movie";
-                    String raw = httpGet("https://torrentio.strem.fun/sort=seeders/stream/" + type + "/" + URLEncoder.encode(imdb, "UTF-8") + ".json");
+                    String tioId = isSeries ? (imdb + ":" + Integer.parseInt(seM.group(1)) + ":" + Integer.parseInt(seM.group(2))) : imdb;
+                    String raw = httpGet("https://torrentio.strem.fun/sort=seeders/stream/" + type + "/" + URLEncoder.encode(tioId, "UTF-8") + ".json");
                     JSONArray streams = new JSONObject(raw).optJSONArray("streams");
                     if (streams != null) {
                         for (int i = 0; i < streams.length() && i < 30; i++) {
@@ -1591,10 +1642,21 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (Build.VERSION.SDK_INT >= 26 && exoPlayer != null && exoPlayer.isPlaying()) {
+            try {
+                enterPictureInPictureMode(new android.app.PictureInPictureParams.Builder().build());
+            } catch (Exception ignored) { }
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
-        if (exoPlayer != null) exoPlayer.pause();
-        if (web != null) web.onPause();
+        boolean inPip = Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode();
+        if (exoPlayer != null && !inPip) exoPlayer.pause();
+        if (web != null && !inPip) web.onPause();
     }
 
     @Override

@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -10,12 +10,30 @@ const { testDebrid, checkInstant } = require('./debrid');
 const { checkForUpdates } = require('./updater');
 const providers = require('./providers');
 const { searchOnline, fetchSubtitleVtt } = require('./subtitles');
+const { applyElectronNetwork } = require('./network');
+const { getSkipSegments } = require('./skip');
+const { traktTest, traktScrobble, traktSyncWatchlist, anilistTest, anilistUpdateProgress } = require('./trakt');
+const { scanLocalFolders } = require('./localmedia');
+const { loadIptvPlaylist } = require('./iptv');
+const { discoverDlnaRenderers, castToDlna } = require('./dlna');
 
 let win = null;
 let engine = null;
 let remote = null;
 let discord = null;
 let quitting = false;
+
+function logCrash(kind, err) {
+  try {
+    const logPath = path.join(app.getPath('userData'), 'streamlite.log');
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    const msg = `[${new Date().toISOString()}] [${kind}] ${(err && (err.stack || err.message)) || String(err)}\n`;
+    fs.appendFileSync(logPath, msg);
+  } catch { /* ignore */ }
+}
+
+process.on('uncaughtException', (err) => logCrash('uncaughtException', err));
+process.on('unhandledRejection', (err) => logCrash('unhandledRejection', err));
 
 const send = (channel, data) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, data);
@@ -35,7 +53,12 @@ function settingsPath() {
 
 function loadAppSettings() {
   try { return JSON.parse(fs.readFileSync(settingsPath(), 'utf8')); }
-  catch { return { cacheLimitGb: 0, discordRpc: false }; }
+  catch {
+    return {
+      cacheLimitGb: 0, discordRpc: false, downLimitKbps: 0, upLimitKbps: 0,
+      customAddons: [], proxyUrl: '', dohProvider: 'none', cacheDir: '', customTrackers: []
+    };
+  }
 }
 
 function saveAppSettings(patch) {
@@ -124,15 +147,26 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     const savedSettings = loadAppSettings();
+    if (Array.isArray(savedSettings.customAddons)) {
+      providers.setCustomAddons(savedSettings.customAddons);
+    }
+    if (savedSettings.proxyUrl) {
+      applyElectronNetwork(session.defaultSession, savedSettings).catch(() => {});
+    }
 
     engine = new Engine({
       cacheLimitGb: savedSettings.cacheLimitGb || 0,
+      downLimitKbps: savedSettings.downLimitKbps || 0,
+      upLimitKbps: savedSettings.upLimitKbps || 0,
+      cacheDir: savedSettings.cacheDir || '',
+      customTrackers: savedSettings.customTrackers || [],
       onStats: (s) => { send('stats', s); if (remote) remote.broadcast('stats', s); },
       onStatus: (s) => { send('status', s); if (remote) remote.broadcast('status', s); }
     });
     try {
       await engine.init();
     } catch (err) {
+      logCrash('engine.init', err);
       dialog.showErrorBox('StreamLite could not start', (err && err.message) || String(err));
       app.exit(1);
       return;
@@ -153,12 +187,14 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('providers:list', wrap(() => providers.list()));
     ipcMain.handle('search', wrap((id, query) => providers.search(id, String(query || ''))));
     ipcMain.handle('stream:start', wrap((opts) => engine.start(opts || {})));
+    ipcMain.handle('stream:startLocal', wrap((opts) => engine.startLocalFile(opts || {})));
     ipcMain.handle('stream:stop', wrap(async () => {
       if (discord) discord.clearActivity();
       return engine.stop();
     }));
     ipcMain.handle('subtitles:search', wrap((query) => searchOnline(query)));
     ipcMain.handle('subtitles:fetch', wrap((url) => fetchSubtitleVtt(url)));
+    ipcMain.handle('skip:segments', wrap((opts) => getSkipSegments(opts || {})));
     ipcMain.handle('player:vlc', wrap((url) => launchExternalPlayer(url)));
     ipcMain.handle('remote:info', wrap(() => remote.info()));
     ipcMain.handle('remote:set', wrap((on) => remote.setEnabled(!!on)));
@@ -172,13 +208,66 @@ if (!app.requestSingleInstanceLock()) {
       win.webContents.downloadURL(url);
     }));
 
-    // v2.0 IPC: Cache, Discord RPC, Debrid, Updates
+    // Cache, Bandwidth, Network, Trackers, Addons
     ipcMain.handle('cache:info', wrap(() => engine.getCacheInfo()));
     ipcMain.handle('cache:set', wrap((gb) => {
       saveAppSettings({ cacheLimitGb: Number(gb) || 0 });
       return engine.setCacheLimit(gb);
     }));
+    ipcMain.handle('cache:setDir', wrap(async () => {
+      const res = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+      if (res.canceled || !res.filePaths.length) return { canceled: true };
+      const dir = res.filePaths[0];
+      saveAppSettings({ cacheDir: dir });
+      await engine.setCacheDir(dir);
+      return { dir };
+    }));
     ipcMain.handle('cache:clear', wrap(() => engine.clearCache()));
+
+    ipcMain.handle('bandwidth:set', wrap((opts) => {
+      const limits = engine.setBandwidthLimits(opts || {});
+      saveAppSettings({ downLimitKbps: limits.downKbps, upLimitKbps: limits.upKbps });
+      return limits;
+    }));
+    ipcMain.handle('network:set', wrap(async (opts) => {
+      const cfg = await applyElectronNetwork(session.defaultSession, opts || {});
+      saveAppSettings(cfg);
+      return cfg;
+    }));
+    ipcMain.handle('trackers:set', wrap((list) => {
+      const clean = engine.setCustomTrackers(list);
+      saveAppSettings({ customTrackers: clean });
+      return clean;
+    }));
+
+    ipcMain.handle('addons:list', wrap(() => providers.getCustomAddons()));
+    ipcMain.handle('addons:add', wrap(async (manifestUrl) => {
+      const entry = await providers.addCustomAddon(manifestUrl);
+      saveAppSettings({ customAddons: providers.getCustomAddons() });
+      return { entry, list: providers.getCustomAddons() };
+    }));
+    ipcMain.handle('addons:remove', wrap((id) => {
+      const next = providers.getCustomAddons().filter((a) => a.id !== id);
+      providers.setCustomAddons(next);
+      saveAppSettings({ customAddons: next });
+      return next;
+    }));
+
+    // Trakt, AniList, Local Media, IPTV, DLNA
+    ipcMain.handle('trakt:test', wrap((opts) => traktTest(opts || {})));
+    ipcMain.handle('trakt:scrobble', wrap((opts) => traktScrobble(opts || {})));
+    ipcMain.handle('trakt:sync', wrap((opts) => traktSyncWatchlist(opts || {})));
+    ipcMain.handle('anilist:test', wrap((opts) => anilistTest(opts || {})));
+    ipcMain.handle('anilist:update', wrap((opts) => anilistUpdateProgress(opts || {})));
+    ipcMain.handle('local:pickFolder', wrap(async () => {
+      const res = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
+      if (res.canceled || !res.filePaths.length) return { canceled: true };
+      return { folder: res.filePaths[0], items: await scanLocalFolders([res.filePaths[0]]) };
+    }));
+    ipcMain.handle('local:scan', wrap((folders) => scanLocalFolders(folders || [])));
+    ipcMain.handle('iptv:load', wrap((opts) => loadIptvPlaylist(opts || {})));
+    ipcMain.handle('dlna:discover', wrap(() => discoverDlnaRenderers()));
+    ipcMain.handle('dlna:cast', wrap((opts) => castToDlna(opts.location, opts.url, opts.title)));
 
     ipcMain.handle('discord:set', wrap((on) => {
       saveAppSettings({ discordRpc: !!on });
@@ -199,6 +288,10 @@ if (!app.requestSingleInstanceLock()) {
 
     ipcMain.handle('app:version', wrap(() => app.getVersion()));
     ipcMain.handle('app:checkUpdate', wrap(() => checkForUpdates(app.getVersion())));
+    ipcMain.handle('app:downloadUpdate', wrap((url) => {
+      if (win && typeof url === 'string' && /^https:\/\//i.test(url)) win.webContents.downloadURL(url);
+      return true;
+    }));
     ipcMain.handle('app:openExternal', wrap((url) => {
       if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
       return true;
