@@ -20,10 +20,17 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install dependencies
+      - name: Install dependencies (with retry for ffmpeg-static/electron)
         shell: pwsh
         run: |
-          if (Test-Path package-lock.json) { npm ci --no-audit --no-fund } else { npm install --no-audit --no-fund }
+          for ($i = 1; $i -le 3; $i++) {
+            if (Test-Path package-lock.json) { npm ci --no-audit --no-fund } else { npm install --no-audit --no-fund }
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            Write-Warning "Attempt $i failed (exit $LASTEXITCODE), retrying in 8s..."
+            if (Test-Path node_modules) { Remove-Item -Recurse -Force node_modules -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 8
+          }
+          exit 1
 
       - name: Build Windows installer and portable exe
         shell: pwsh
@@ -47,9 +54,15 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install dependencies
+      - name: Install dependencies (with retry for ffmpeg-static/electron)
         run: |
-          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+          for i in 1 2 3; do
+            if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi && exit 0
+            echo "Attempt $i failed, retrying in 8s..."
+            rm -rf node_modules
+            sleep 8
+          done
+          exit 1
 
       - name: Build Linux .deb package (xz compression)
         run: npm run dist:linux
