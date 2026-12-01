@@ -3,7 +3,7 @@
 (() => {
   if (window.api) return;
 
-  const FALLBACK_VERSION = '2.0.0';
+  const FALLBACK_VERSION = '2.2.0';
   const GITHUB_RELEASES_URL = 'https://api.github.com/repos/thed700/streamlite/releases/latest';
 
   function parseSemver(v) {

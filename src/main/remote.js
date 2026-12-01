@@ -69,7 +69,7 @@ function wsDecodeFrames(buf) {
 
 
 class Remote {
-  constructor({ engine, providers, rendererDir, configPath, appVersion = '2.0.0' }) {
+  constructor({ engine, providers, rendererDir, configPath, appVersion = '2.2.0' }) {
     this.engine = engine;
     this.providers = providers;
     this.rendererDir = rendererDir;

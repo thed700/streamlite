@@ -55,6 +55,9 @@ let prefs = {
   dohProvider: 'none',
   customTrackers: '',
   defSubLang: 'en',
+  themePreset: 'dark',
+  accentPreset: 'red',
+  uiLang: 'en',
   traktClientId: '',
   traktToken: '',
   anilistToken: '',
@@ -75,6 +78,7 @@ function savePrefs() {
   localStorage.setItem('hw', prefs.hw);
   localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
   applyPrefs();
+applyAppearanceAndLang();
 }
 
 function applyPrefs() {
@@ -2066,6 +2070,7 @@ stage.addEventListener('mouseleave', () => { if (!v.paused) stage.classList.add(
 v.addEventListener('pause', wake);
 
 applyPrefs();
+applyAppearanceAndLang();
 
 // Sync startup preferences & run non-blocking update check after 4s
 if (api.cacheSet && prefs.cacheLimitGb) api.cacheSet(prefs.cacheLimitGb);
@@ -2338,3 +2343,135 @@ if ($('#partySendBtn')) {
     partyWs.send(JSON.stringify({ type: 'sync', paused: v.paused, time: position() }));
   });
 });
+
+
+/* ---------- v2.2 StreamBert Mix: Themes, Accents, i18n, Kids Guard, Trailer, Gamepad ---------- */
+const THEME_PRESETS = {
+  dark:   { '--bg': '#0c0c10', '--panel': '#14141b', '--raise': '#1d1d27', '--line': '#292938', '--text': '#f3f4f8', '--muted': '#989bad' },
+  amoled: { '--bg': '#000000', '--panel': '#08080c', '--raise': '#121218', '--line': '#1f1f29', '--text': '#ffffff', '--muted': '#8a8d9e' },
+  mocha:  { '--bg': '#0e0b09', '--panel': '#1a1410', '--raise': '#241c16', '--line': '#3a2e24', '--text': '#f0e8df', '--muted': '#b5a290' },
+  slate:  { '--bg': '#0b101b', '--panel': '#121a2b', '--raise': '#1b263d', '--line': '#2a3958', '--text': '#eef2ff', '--muted': '#94a3b8' }
+};
+const ACCENT_PRESETS = {
+  red:    { '--accent': '#e50914', '--accent-2': '#ff3342' },
+  blue:   { '--accent': '#2563eb', '--accent-2': '#3b82f6' },
+  purple: { '--accent': '#7c3aed', '--accent-2': '#8b5cf6' },
+  green:  { '--accent': '#059669', '--accent-2': '#10b981' },
+  orange: { '--accent': '#d97706', '--accent-2': '#f59e0b' },
+  pink:   { '--accent': '#db2777', '--accent-2': '#ec4899' }
+};
+const I18N = {
+  en: { home: 'Home', movies: 'Movies', series: 'Series', library: 'Library', calendar: 'Calendar', history: 'History', iptv: 'Live TV', search: 'Torrents', settings: 'Settings', searchBtn: 'Search', ph: 'Search movies, series, anime or paste magnet/link...' },
+  uz: { home: 'Bosh sahifa', movies: 'Filmlar', series: 'Seriallar', library: 'Kutubxona', calendar: 'Taqvim', history: 'Tarix', iptv: 'Jonli TV', search: 'Torrentlar', settings: 'Sozlamalar', searchBtn: 'Qidirish', ph: 'Film, serial, anime qidiring yoki magnet havola qo\'ying...' },
+  ru: { home: 'Главная', movies: 'Фильмы', series: 'Сериалы', library: 'Избранное', calendar: 'Календарь', history: 'История', iptv: 'ТВ', search: 'Торренты', settings: 'Настройки', searchBtn: 'Поиск', ph: 'Поиск фильмов, сериалов, аниме или magnet-ссылка...' }
+};
+
+function applyAppearanceAndLang() {
+  const th = THEME_PRESETS[prefs.themePreset] || THEME_PRESETS.dark;
+  const ac = ACCENT_PRESETS[prefs.accentPreset] || ACCENT_PRESETS.red;
+  const rootEl = document.documentElement;
+  Object.entries(th).forEach(([k, v]) => rootEl.style.setProperty(k, v));
+  Object.entries(ac).forEach(([k, v]) => rootEl.style.setProperty(k, v));
+  if ($('#setThemePreset')) $('#setThemePreset').value = prefs.themePreset || 'dark';
+  if ($('#setAccentPreset')) $('#setAccentPreset').value = prefs.accentPreset || 'red';
+  if ($('#setUiLang')) $('#setUiLang').value = prefs.uiLang || 'en';
+
+  const dict = I18N[prefs.uiLang] || I18N.en;
+  document.querySelectorAll('.nav-btn[data-tab]').forEach((b) => {
+    const sp = b.querySelector('span');
+    if (sp && dict[b.dataset.tab]) sp.textContent = dict[b.dataset.tab];
+  });
+  if ($('#q') && dict.ph) $('#q').placeholder = dict.ph;
+  const sb = $('#searchForm button[type="submit"]');
+  if (sb && dict.searchBtn) sb.textContent = dict.searchBtn;
+}
+
+if ($('#setThemePreset')) $('#setThemePreset').addEventListener('change', (e) => { prefs.themePreset = e.target.value; savePrefs(); applyAppearanceAndLang(); });
+if ($('#setAccentPreset')) $('#setAccentPreset').addEventListener('change', (e) => { prefs.accentPreset = e.target.value; savePrefs(); applyAppearanceAndLang(); });
+if ($('#setUiLang')) $('#setUiLang').addEventListener('change', (e) => { prefs.uiLang = e.target.value; savePrefs(); applyAppearanceAndLang(); });
+applyAppearanceAndLang();
+
+// Kids mode age-rating filter helper
+function isKidsAllowed(item) {
+  if (activeProfile !== 'kids') return true;
+  const text = `${item.certification || ''} ${item.ageRating || ''} ${(item.genres || []).join(' ')} ${item.name || item.title || ''}`.toLowerCase();
+  return !/\b(r|nc-17|tv-ma|18\+|adult|erotic|xxx|gore)\b/.test(text);
+}
+
+// Trailer modal wiring
+function bindTrailerForMeta(meta) {
+  const btn = $('#detailTrailerBtn');
+  if (!btn) return;
+  const tr = meta && Array.isArray(meta.trailers) && meta.trailers[0];
+  if (!tr || !tr.source) { btn.classList.add('hidden'); return; }
+  btn.classList.remove('hidden');
+  btn.onclick = () => {
+    const dlg = $('#trailerDlg');
+    const wrap = $('#trailerFrameWrap');
+    $('#trailerTitle').textContent = (meta.name || 'Trailer') + ' — Trailer';
+    wrap.innerHTML = `<iframe width="100%" height="100%" src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(tr.source)}?autoplay=1" frameborder="0" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+    dlg.showModal();
+  };
+}
+if ($('#trailerClose')) {
+  $('#trailerClose').addEventListener('click', () => {
+    $('#trailerFrameWrap').innerHTML = '';
+    $('#trailerDlg').close();
+  });
+}
+
+// Gamepad / Controller Navigation Loop (Xbox / PlayStation / Generic)
+(() => {
+  if (!navigator.getGamepads) return;
+  let prev = [];
+  let lastDir = 0;
+  const tick = () => {
+    requestAnimationFrame(tick);
+    const pads = navigator.getGamepads();
+    let pad = null;
+    for (const p of pads) { if (p && p.connected !== false) { pad = p; break; } }
+    if (!pad) { prev = []; return; }
+
+    const pressed = (i) => { const b = pad.buttons[i]; return !!b && (b.pressed || b.value > 0.5); };
+    const edge = (i) => pressed(i) && !prev[i];
+
+    const inPlayer = !$('#player').classList.contains('hidden');
+    if (edge(0)) { // A / Cross
+      if (inPlayer) togglePlay();
+      else if (document.activeElement && typeof document.activeElement.click === 'function') document.activeElement.click();
+    }
+    if (edge(1)) { // B / Circle
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    }
+    if (inPlayer && edge(4)) seekTo(position() - (prefs.seekStep || 10)); // LB
+    if (inPlayer && edge(5)) seekTo(position() + (prefs.seekStep || 10)); // RB
+    if (inPlayer && edge(3)) $('#ccMenu').classList.toggle('hidden'); // Y
+
+    const now = performance.now();
+    if (now - lastDir > 220) {
+      const lx = pad.axes[0] || 0, ly = pad.axes[1] || 0;
+      let key = null;
+      if (pressed(12) || ly < -0.5) key = 'ArrowUp';
+      else if (pressed(13) || ly > 0.5) key = 'ArrowDown';
+      else if (pressed(14) || lx < -0.5) key = 'ArrowLeft';
+      else if (pressed(15) || lx > 0.5) key = 'ArrowRight';
+      if (key) {
+        lastDir = now;
+        document.body.classList.add('tv-mode');
+        if (inPlayer) {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key }));
+        } else {
+          const focusables = [...document.querySelectorAll('button:not(.hidden):not([disabled]), select:not(.hidden), input:not(.hidden)')]
+            .filter((el) => el.offsetParent !== null);
+          const idx = focusables.indexOf(document.activeElement);
+          const next = (key === 'ArrowRight' || key === 'ArrowDown')
+            ? focusables[Math.min(focusables.length - 1, Math.max(0, idx + 1))]
+            : focusables[Math.max(0, idx - 1)];
+          if (next) next.focus();
+        }
+      }
+    }
+    prev = pad.buttons.map((_, i) => pressed(i));
+  };
+  requestAnimationFrame(tick);
+})();

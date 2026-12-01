@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' http://127.0.0.1:* https: http: blob:; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https: http://127.0.0.1:*">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' http://127.0.0.1:* https: http: blob:; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https: http://127.0.0.1:* ws: wss:; frame-src https://www.youtube.com https://www.youtube-nocookie.com">
   <title>StreamLite</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -39,7 +39,7 @@
 
   <div id="browse" class="app-shell">
     <aside class="rail-nav" aria-label="Navigation">
-      <div class="rail-logo" title="StreamLite v2.0">S</div>
+      <div class="rail-logo" title="StreamLite v2.2">S</div>
       <button class="nav-btn active" data-tab="home" title="Home" aria-label="Home"><svg class="i"><use href="#i-home"/></svg><span>Home</span></button>
       <button class="nav-btn" data-tab="movies" title="Movies" aria-label="Movies"><svg class="i"><use href="#i-movie"/></svg><span>Movies</span></button>
       <button class="nav-btn" data-tab="series" title="Series" aria-label="Series"><svg class="i"><use href="#i-series"/></svg><span>Series</span></button>
@@ -222,6 +222,34 @@
                 <h1>Interface</h1>
                 <div class="scard">
                   <div class="srow">
+                    <span>Theme</span>
+                    <select id="setThemePreset">
+                      <option value="dark" selected>Dark (Default)</option>
+                      <option value="amoled">AMOLED Black</option>
+                      <option value="mocha">Mocha Warm</option>
+                      <option value="slate">Slate Cool</option>
+                    </select>
+                  </div>
+                  <div class="srow">
+                    <span>Accent Color</span>
+                    <select id="setAccentPreset">
+                      <option value="red" selected>Netflix Red</option>
+                      <option value="blue">Ocean Blue</option>
+                      <option value="purple">Cyber Violet</option>
+                      <option value="green">Emerald Green</option>
+                      <option value="orange">Amber Gold</option>
+                      <option value="pink">Neon Pink</option>
+                    </select>
+                  </div>
+                  <div class="srow">
+                    <span>UI Language</span>
+                    <select id="setUiLang">
+                      <option value="en" selected>English</option>
+                      <option value="uz">O'zbekcha</option>
+                      <option value="ru">Русский</option>
+                    </select>
+                  </div>
+                  <div class="srow">
                     <span>Interface Zoom</span>
                     <select id="setZoom">
                       <option value="0.9">90%</option>
@@ -371,7 +399,7 @@
                   </div>
                   <div class="srow">
                     <div>
-                      <div>StreamLite <strong id="appVersionText">v2.0.0</strong></div>
+                      <div>StreamLite <strong id="appVersionText">v2.2.0</strong></div>
                       <div id="updateStatusText" class="muted small">Automatic GitHub Releases checker</div>
                     </div>
                     <button id="checkUpdateBtn" class="ghost sm" type="button">Check for Updates</button>
@@ -470,6 +498,7 @@
       <div class="detail-scrim"></div>
       <div class="detail-topbar">
         <button id="detailClose" class="pill" type="button"><svg class="i"><use href="#i-back"/></svg>Back</button>
+        <button id="detailTrailerBtn" class="pill hidden" type="button"><svg class="i"><use href="#i-play"/></svg><span>Trailer</span></button>
         <button id="detailWatchlistBtn" class="pill watchlist-btn" type="button"><svg class="i"><use href="#i-library"/></svg><span>Add to Watchlist</span></button>
       </div>
       <div class="detail-grid">
@@ -651,6 +680,15 @@
     </div>
     <p id="remoteErr" class="err hidden"></p>
     <div class="dlgbtns"><button id="phoneClose" class="primary" type="button">Done</button></div>
+  </dialog>
+
+
+  <dialog id="trailerDlg" class="dlg" style="width:min(820px,95vw)">
+    <div class="cc-head">
+      <h2 id="trailerTitle" style="margin:0">Trailer</h2>
+      <button id="trailerClose" class="ghost sm" type="button">Close</button>
+    </div>
+    <div id="trailerFrameWrap" style="aspect-ratio:16/9;background:#000;border-radius:10px;overflow:hidden;margin-top:10px"></div>
   </dialog>
 
   <div id="toast" class="toast hidden" role="status"></div>
