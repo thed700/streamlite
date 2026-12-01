@@ -1,0 +1,25 @@
+name: Bug report
+description: Something is broken
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: StreamLite version
+      placeholder: v2.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [Windows, Linux, Android, Android TV, PC Remote (browser)]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Settings → Playback & App → "Copy diagnostics" and paste the result here (secrets are redacted).
+    validations:
+      required: true

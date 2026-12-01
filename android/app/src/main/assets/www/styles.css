@@ -499,3 +499,40 @@ video.fit-fill { object-fit: fill; }
 video.fit-zoom { object-fit: cover; }
 video.fit-16-9 { object-fit: cover; aspect-ratio: 16 / 9; }
 video.fit-21-9 { object-fit: cover; aspect-ratio: 21 / 9; max-height: 100%; }
+
+
+/* ---------- v2.3 additions ---------- */
+.hero-dots { display: flex; gap: 8px; margin: 14px 0 0; }
+.hero-dot {
+  width: 9px; height: 9px; padding: 0; border-radius: 999px;
+  background: rgba(255, 255, 255, .35); transition: width .25s, background .25s;
+}
+.hero-dot.active { width: 26px; background: var(--accent); }
+.hero-dot:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+
+/* Compact layout */
+body.compact .cat-section { margin-bottom: 10px; }
+body.compact .cat-row { gap: 8px; }
+body.compact .srow { padding-top: 6px; padding-bottom: 6px; }
+body.compact .hero { min-height: 0; }
+body.compact .hero-desc { display: none; }
+
+/* Reduce animations */
+body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after {
+  animation-duration: .001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .001ms !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+}
+
+/* Visible focus for keyboard / D-Pad / gamepad on every control */
+.srow input[type=checkbox]:focus-visible, .hero-actions button:focus-visible, .seeall-btn:focus-visible {
+  outline: 3px solid #fff; outline-offset: 2px;
+}
+#shortcutsDlg kbd, .scard kbd {
+  background: #262634; border: 1px solid #3a3a4c; border-bottom-width: 2px;
+  border-radius: 5px; padding: 1px 7px; font-size: 12px;
+}

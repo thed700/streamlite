@@ -67,6 +67,27 @@ let prefs = {
 };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREFS_KEY) || '{}')); } catch { /* ignore */ }
 
+/* Theme / accent / language tables (declared early: applyAppearanceAndLang() runs during startup) */
+const THEME_PRESETS = {
+  dark:   { '--bg': '#0c0c10', '--panel': '#14141b', '--raise': '#1d1d27', '--line': '#292938', '--text': '#f3f4f8', '--muted': '#989bad' },
+  amoled: { '--bg': '#000000', '--panel': '#08080c', '--raise': '#121218', '--line': '#1f1f29', '--text': '#ffffff', '--muted': '#8a8d9e' },
+  mocha:  { '--bg': '#0e0b09', '--panel': '#1a1410', '--raise': '#241c16', '--line': '#3a2e24', '--text': '#f0e8df', '--muted': '#b5a290' },
+  slate:  { '--bg': '#0b101b', '--panel': '#121a2b', '--raise': '#1b263d', '--line': '#2a3958', '--text': '#eef2ff', '--muted': '#94a3b8' }
+};
+const ACCENT_PRESETS = {
+  red:    { '--accent': '#e50914', '--accent-2': '#ff3342' },
+  blue:   { '--accent': '#2563eb', '--accent-2': '#3b82f6' },
+  purple: { '--accent': '#7c3aed', '--accent-2': '#8b5cf6' },
+  green:  { '--accent': '#059669', '--accent-2': '#10b981' },
+  orange: { '--accent': '#d97706', '--accent-2': '#f59e0b' },
+  pink:   { '--accent': '#db2777', '--accent-2': '#ec4899' }
+};
+const I18N = {
+  en: { home: 'Home', movies: 'Movies', series: 'Series', library: 'Library', calendar: 'Calendar', history: 'History', iptv: 'Live TV', search: 'Torrents', settings: 'Settings', searchBtn: 'Search', ph: 'Search movies, series, anime or paste magnet/link...' },
+  uz: { home: 'Bosh sahifa', movies: 'Filmlar', series: 'Seriallar', library: 'Kutubxona', calendar: 'Taqvim', history: 'Tarix', iptv: 'Jonli TV', search: 'Torrentlar', settings: 'Sozlamalar', searchBtn: 'Qidirish', ph: 'Film, serial, anime qidiring yoki magnet havola qo\'ying...' },
+  ru: { home: 'Главная', movies: 'Фильмы', series: 'Сериалы', library: 'Избранное', calendar: 'Календарь', history: 'История', iptv: 'ТВ', search: 'Торренты', settings: 'Настройки', searchBtn: 'Поиск', ph: 'Поиск фильмов, сериалов, аниме или magnet-ссылка...' }
+};
+
 function activeDebridConfig() {
   if (prefs.debridProvider && prefs.debridProvider !== 'none' && prefs.debridKey && prefs.debridKey.trim()) {
     return { provider: prefs.debridProvider, apiKey: prefs.debridKey.trim() };
@@ -153,9 +174,10 @@ if ($('#setUpLimit')) $('#setUpLimit').addEventListener('change', applyBandwidth
 if ($('#exportBackupBtn')) {
   $('#exportBackupBtn').addEventListener('click', () => {
     const dump = {
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       prefs,
+      searchHistory: JSON.parse(localStorage.getItem('sl_search_hist_v1') || '[]'),
       watchlist: JSON.parse(localStorage.getItem('sl_watchlist_v1') || '[]'),
       history: JSON.parse(localStorage.getItem('sl_history_v1') || '[]')
     };
@@ -184,6 +206,7 @@ if ($('#importBackupFile')) {
       }
       if (Array.isArray(data.watchlist)) localStorage.setItem('sl_watchlist_v1', JSON.stringify(data.watchlist));
       if (Array.isArray(data.history)) localStorage.setItem('sl_history_v1', JSON.stringify(data.history));
+      if (Array.isArray(data.searchHistory)) localStorage.setItem('sl_search_hist_v1', JSON.stringify(data.searchHistory.slice(0, 12)));
       toast('Backup restored! Reloading library...');
       if (typeof renderCatalogView === 'function') renderCatalogView();
     } catch {
@@ -758,75 +781,106 @@ $('#seeAllBack').addEventListener('click', () => {
   $('#tabDiscover').classList.remove('hidden');
 });
 
+let heroTimer = null;
+let heroList = [];
+let heroIdx = 0;
+
+function paintHero(i) {
+  const hero = $('#heroBanner');
+  const item = heroList[i];
+  if (!item) return;
+  heroIdx = i;
+  hero.style.backgroundImage = `url("${item.background || item.poster}")`;
+  $('#heroTitle').textContent = item.name;
+  $('#heroMeta').textContent = [item.year, item.rating ? '★ ' + item.rating : ''].filter(Boolean).join('  •  ');
+  $('#heroDesc').textContent = item.description || 'Choose your preferred quality, language, and subtitles.';
+  $('#heroInfoBtn').onclick = () => openDetail(item);
+  const hwBtn = $('#heroWatchlistBtn');
+  updateWatchlistBtn(hwBtn, isInWatchlist(item), true);
+  hwBtn.onclick = () => {
+    const saved = toggleWatchlist(item);
+    updateWatchlistBtn(hwBtn, saved, true);
+  };
+  const dots = $('#heroDots');
+  if (dots) {
+    dots.replaceChildren();
+    if (heroList.length > 1) {
+      heroList.forEach((_, n) => {
+        const d = el('button', 'hero-dot' + (n === i ? ' active' : ''));
+        d.type = 'button';
+        d.setAttribute('aria-label', `Featured ${n + 1}`);
+        d.addEventListener('click', () => { paintHero(n); startHeroTimer(); });
+        dots.append(d);
+      });
+    }
+  }
+}
+
+function startHeroTimer() {
+  if (heroTimer) { clearInterval(heroTimer); heroTimer = null; }
+  if (heroList.length < 2 || prefs.heroRotate === false || prefs.reduceMotion) return;
+  heroTimer = setInterval(() => {
+    const idle = !document.hidden
+      && ['home', 'movies', 'series'].includes(currentTab)
+      && $('#detailPage').classList.contains('hidden')
+      && $('#player').classList.contains('hidden');
+    if (idle) paintHero((heroIdx + 1) % heroList.length);
+  }, 9000);
+}
+
 function renderCatalogView() {
   const defs = CATALOG_DEFS.filter((d) =>
     currentTab === 'home' ? true : currentTab === 'movies' ? d.type === 'movie' : d.type === 'series'
   );
-  const firstList = catalogData[defs[0].id] || [];
-  const heroItem = firstList[0];
+  const order = typeof getHomeRowOrder === 'function' ? getHomeRowOrder() : ['continue', 'watchlist', ...CATALOG_DEFS.map((d) => d.id)];
+  const hidden = (id) => typeof isHomeRowHidden === 'function' && isHomeRowHidden(id);
+
+  // Featured banner rotates through the top titles of the first visible catalog row
+  const heroDef = order.map((id) => defs.find((d) => d.id === id)).find((d) => d && !hidden(d.id)) || defs[0];
+  const firstList = heroDef ? (catalogData[heroDef.id] || []) : [];
   const hero = $('#heroBanner');
-  if (prefs.showHero && heroItem) {
-    hero.style.backgroundImage = `url("${heroItem.background || heroItem.poster}")`;
-    $('#heroTitle').textContent = heroItem.name;
-    $('#heroMeta').textContent = [heroItem.year, heroItem.rating ? '★ ' + heroItem.rating : ''].filter(Boolean).join('  •  ');
-    $('#heroDesc').textContent = heroItem.description || 'Choose your preferred quality, language, and subtitles.';
-    $('#heroInfoBtn').onclick = () => openDetail(heroItem);
-    const hwBtn = $('#heroWatchlistBtn');
-    updateWatchlistBtn(hwBtn, isInWatchlist(heroItem), true);
-    hwBtn.onclick = () => {
-      const saved = toggleWatchlist(heroItem);
-      updateWatchlistBtn(hwBtn, saved, true);
-    };
+  heroList = prefs.showHero ? firstList.filter((x) => x.background || x.poster).slice(0, 5) : [];
+  if (heroList.length) {
+    paintHero(Math.min(heroIdx, heroList.length - 1));
     hero.classList.remove('hidden');
+    startHeroTimer();
   } else {
+    if (heroTimer) { clearInterval(heroTimer); heroTimer = null; }
     hero.classList.add('hidden');
   }
 
   const wrap = $('#catalogRows');
   wrap.replaceChildren();
+  const sections = {};
+
+  const makeSection = (title, items, onSeeAll, opts = {}) => {
+    const sec = el('section', 'cat-section');
+    const head = el('div', 'cat-head');
+    head.append(el('h2', null, title));
+    const see = el('button', 'seeall-btn', 'See All >');
+    see.type = 'button';
+    see.addEventListener('click', onSeeAll);
+    head.append(see);
+    const row = el('div', 'cat-row');
+    items.forEach((it) => row.append(makePosterCard(it, !!opts.isContinue, !!opts.isWatchlist)));
+    sec.append(head, row);
+    return sec;
+  };
 
   if (currentTab === 'home' && watchHistory.length) {
-    const sec = el('section', 'cat-section');
-    const head = el('div', 'cat-head');
-    head.append(el('h2', null, 'Continue watching'));
-    const see = el('button', 'seeall-btn', 'See All >');
-    see.type = 'button';
-    see.addEventListener('click', () => switchTab('history'));
-    head.append(see);
-    const row = el('div', 'cat-row');
-    watchHistory.slice(0, 20).forEach((h) => row.append(makePosterCard(h, true, false)));
-    sec.append(head, row);
-    wrap.append(sec);
+    sections.continue = makeSection('Continue watching', watchHistory.slice(0, 20), () => switchTab('history'), { isContinue: true });
   }
-
   if (currentTab === 'home' && watchlist.length) {
-    const sec = el('section', 'cat-section');
-    const head = el('div', 'cat-head');
-    head.append(el('h2', null, 'My Watchlist'));
-    const see = el('button', 'seeall-btn', 'See All >');
-    see.type = 'button';
-    see.addEventListener('click', () => switchTab('library'));
-    head.append(see);
-    const row = el('div', 'cat-row');
-    watchlist.slice(0, 20).forEach((w) => row.append(makePosterCard(w, false, true)));
-    sec.append(head, row);
-    wrap.append(sec);
+    sections.watchlist = makeSection('My Watchlist', watchlist.slice(0, 20), () => switchTab('library'), { isWatchlist: true });
   }
-
   defs.forEach((def) => {
     const items = catalogData[def.id];
     if (!items || !items.length) return;
-    const sec = el('section', 'cat-section');
-    const head = el('div', 'cat-head');
-    head.append(el('h2', null, def.title));
-    const see = el('button', 'seeall-btn', 'See All >');
-    see.type = 'button';
-    see.addEventListener('click', () => openSeeAll(def.title, items, false));
-    head.append(see);
-    const row = el('div', 'cat-row');
-    items.forEach((it) => row.append(makePosterCard(it, false, false)));
-    sec.append(head, row);
-    wrap.append(sec);
+    sections[def.id] = makeSection(def.title, items, () => openSeeAll(def.title, items, false));
+  });
+
+  order.forEach((id) => {
+    if (sections[id] && !hidden(id)) wrap.append(sections[id]);
   });
 }
 
@@ -1801,13 +1855,14 @@ function updateUpNextUi(p, d) {
     return;
   }
   const rem = d - p;
-  if (rem <= 30 && rem > 0) {
+  const upSecs = Math.max(10, Number(prefs.upNextSecs) || 30);
+  if (rem <= upSecs && rem > 0) {
     const nxt = upNextCandidate;
     const code = `S${pad2(nxt.season)}E${pad2(nxt.episode)}`;
     $('#upNextEp').textContent = `Up Next: ${code}`;
     $('#upNextTitle').textContent = nxt.title || '';
     $('#upNextCountdown').textContent = `${Math.ceil(rem)}s`;
-    $('#upNextFill').style.width = Math.min(100, Math.max(0, ((30 - rem) / 30) * 100)) + '%';
+    $('#upNextFill').style.width = Math.min(100, Math.max(0, ((upSecs - rem) / upSecs) * 100)) + '%';
     $('#upNextOverlay').classList.remove('hidden');
   } else {
     hideUpNext();
@@ -2346,26 +2401,6 @@ if ($('#partySendBtn')) {
 
 
 /* ---------- v2.2 StreamBert Mix: Themes, Accents, i18n, Kids Guard, Trailer, Gamepad ---------- */
-const THEME_PRESETS = {
-  dark:   { '--bg': '#0c0c10', '--panel': '#14141b', '--raise': '#1d1d27', '--line': '#292938', '--text': '#f3f4f8', '--muted': '#989bad' },
-  amoled: { '--bg': '#000000', '--panel': '#08080c', '--raise': '#121218', '--line': '#1f1f29', '--text': '#ffffff', '--muted': '#8a8d9e' },
-  mocha:  { '--bg': '#0e0b09', '--panel': '#1a1410', '--raise': '#241c16', '--line': '#3a2e24', '--text': '#f0e8df', '--muted': '#b5a290' },
-  slate:  { '--bg': '#0b101b', '--panel': '#121a2b', '--raise': '#1b263d', '--line': '#2a3958', '--text': '#eef2ff', '--muted': '#94a3b8' }
-};
-const ACCENT_PRESETS = {
-  red:    { '--accent': '#e50914', '--accent-2': '#ff3342' },
-  blue:   { '--accent': '#2563eb', '--accent-2': '#3b82f6' },
-  purple: { '--accent': '#7c3aed', '--accent-2': '#8b5cf6' },
-  green:  { '--accent': '#059669', '--accent-2': '#10b981' },
-  orange: { '--accent': '#d97706', '--accent-2': '#f59e0b' },
-  pink:   { '--accent': '#db2777', '--accent-2': '#ec4899' }
-};
-const I18N = {
-  en: { home: 'Home', movies: 'Movies', series: 'Series', library: 'Library', calendar: 'Calendar', history: 'History', iptv: 'Live TV', search: 'Torrents', settings: 'Settings', searchBtn: 'Search', ph: 'Search movies, series, anime or paste magnet/link...' },
-  uz: { home: 'Bosh sahifa', movies: 'Filmlar', series: 'Seriallar', library: 'Kutubxona', calendar: 'Taqvim', history: 'Tarix', iptv: 'Jonli TV', search: 'Torrentlar', settings: 'Sozlamalar', searchBtn: 'Qidirish', ph: 'Film, serial, anime qidiring yoki magnet havola qo\'ying...' },
-  ru: { home: 'Главная', movies: 'Фильмы', series: 'Сериалы', library: 'Избранное', calendar: 'Календарь', history: 'История', iptv: 'ТВ', search: 'Торренты', settings: 'Настройки', searchBtn: 'Поиск', ph: 'Поиск фильмов, сериалов, аниме или magnet-ссылка...' }
-};
-
 function applyAppearanceAndLang() {
   const th = THEME_PRESETS[prefs.themePreset] || THEME_PRESETS.dark;
   const ac = ACCENT_PRESETS[prefs.accentPreset] || ACCENT_PRESETS.red;
@@ -2461,13 +2496,17 @@ if ($('#trailerClose')) {
         if (inPlayer) {
           document.dispatchEvent(new KeyboardEvent('keydown', { key }));
         } else {
-          const focusables = [...document.querySelectorAll('button:not(.hidden):not([disabled]), select:not(.hidden), input:not(.hidden)')]
-            .filter((el) => el.offsetParent !== null);
-          const idx = focusables.indexOf(document.activeElement);
-          const next = (key === 'ArrowRight' || key === 'ArrowDown')
-            ? focusables[Math.min(focusables.length - 1, Math.max(0, idx + 1))]
-            : focusables[Math.max(0, idx - 1)];
-          if (next) next.focus();
+          if (typeof window.spatialMove === 'function') {
+            window.spatialMove(key);
+          } else {
+            const focusables = [...document.querySelectorAll('button:not(.hidden):not([disabled]), select:not(.hidden), input:not(.hidden)')]
+              .filter((el) => el.offsetParent !== null);
+            const idx = focusables.indexOf(document.activeElement);
+            const next = (key === 'ArrowRight' || key === 'ArrowDown')
+              ? focusables[Math.min(focusables.length - 1, Math.max(0, idx + 1))]
+              : focusables[Math.max(0, idx - 1)];
+            if (next) next.focus();
+          }
         }
       }
     }
