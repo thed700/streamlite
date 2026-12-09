@@ -1,14 +1,14 @@
 {
   "name": "streamlite",
   "productName": "StreamLite",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Lightweight Netflix-style torrent & Debrid streaming desktop, Android & Android TV player",
   "main": "src/main/main.js",
   "author": "StreamLite",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "sync:android": "node -e \"const fs=require('fs'),p=require('path');for(const f of ['index.html','styles.css','app.js','enhance.js','web-api.js'])fs.copyFileSync(p.join('src/renderer',f),p.join('android/app/src/main/assets/www',f))\"",
+    "sync:android": "node -e \"const fs=require('fs'),p=require('path');for(const f of ['index.html','styles.css','polish.css','app.js','enhance.js','web-api.js'])fs.copyFileSync(p.join('src/renderer',f),p.join('android/app/src/main/assets/www',f))\"",
     "dist": "electron-builder --win --publish never",
     "dist:win": "electron-builder --win --publish never",
     "dist:linux": "electron-builder --linux deb AppImage --publish never",

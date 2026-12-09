@@ -22,6 +22,7 @@ let engine = null;
 let remote = null;
 let discord = null;
 let quitting = false;
+let engineReady = Promise.resolve();
 
 function logCrash(kind, err) {
   try {
@@ -39,8 +40,18 @@ const send = (channel, data) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, data);
 };
 
+// wrapNow: never waits for the torrent engine (search / lists answer instantly while the engine warms up)
+const wrapNow = (fn) => async (_event, ...args) => {
+  try {
+    return { ok: true, data: await fn(...args) };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || String(err) };
+  }
+};
+
 const wrap = (fn) => async (_event, ...args) => {
   try {
+    await engineReady;
     return { ok: true, data: await fn(...args) };
   } catch (err) {
     return { ok: false, error: (err && err.message) || String(err) };
@@ -146,6 +157,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    createWindow(); // show the UI immediately; the torrent engine boots in the background
     const savedSettings = loadAppSettings();
     if (Array.isArray(savedSettings.customAddons)) {
       providers.setCustomAddons(savedSettings.customAddons);
@@ -163,37 +175,33 @@ if (!app.requestSingleInstanceLock()) {
       onStats: (s) => { send('stats', s); if (remote) remote.broadcast('stats', s); },
       onStatus: (s) => { send('status', s); if (remote) remote.broadcast('status', s); }
     });
-    try {
-      await engine.init();
-    } catch (err) {
+    engineReady = engine.init().then(() => {
+      discord = new DiscordRPC();
+      discord.setEnabled(!!savedSettings.discordRpc);
+      remote = new Remote({
+        engine,
+        providers,
+        rendererDir: path.join(__dirname, '..', 'renderer'),
+        configPath: path.join(app.getPath('userData'), 'remote.json'),
+        appVersion: app.getVersion()
+      });
+      if (remote.cfg.enabled) remote.setEnabled(true).catch(() => { remote.cfg.enabled = false; });
+    }).catch((err) => {
       logCrash('engine.init', err);
       dialog.showErrorBox('StreamLite could not start', (err && err.message) || String(err));
       app.exit(1);
-      return;
-    }
-
-    discord = new DiscordRPC();
-    discord.setEnabled(!!savedSettings.discordRpc);
-
-    remote = new Remote({
-      engine,
-      providers,
-      rendererDir: path.join(__dirname, '..', 'renderer'),
-      configPath: path.join(app.getPath('userData'), 'remote.json'),
-      appVersion: app.getVersion()
     });
-    if (remote.cfg.enabled) remote.setEnabled(true).catch(() => { remote.cfg.enabled = false; });
 
-    ipcMain.handle('providers:list', wrap(() => providers.list()));
-    ipcMain.handle('search', wrap((id, query) => providers.search(id, String(query || ''))));
+    ipcMain.handle('providers:list', wrapNow(() => providers.list()));
+    ipcMain.handle('search', wrapNow((id, query) => providers.search(id, String(query || ''))));
     ipcMain.handle('stream:start', wrap((opts) => engine.start(opts || {})));
     ipcMain.handle('stream:startLocal', wrap((opts) => engine.startLocalFile(opts || {})));
     ipcMain.handle('stream:stop', wrap(async () => {
       if (discord) discord.clearActivity();
       return engine.stop();
     }));
-    ipcMain.handle('subtitles:search', wrap((query) => searchOnline(query)));
-    ipcMain.handle('subtitles:fetch', wrap((url) => fetchSubtitleVtt(url)));
+    ipcMain.handle('subtitles:search', wrapNow((query) => searchOnline(query)));
+    ipcMain.handle('subtitles:fetch', wrapNow((url) => fetchSubtitleVtt(url)));
     ipcMain.handle('skip:segments', wrap((opts) => getSkipSegments(opts || {})));
     ipcMain.handle('player:vlc', wrap((url) => launchExternalPlayer(url)));
     ipcMain.handle('remote:info', wrap(() => remote.info()));
@@ -287,7 +295,7 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('debrid:check', wrap((opts) => checkInstant(opts || {})));
 
     ipcMain.handle('app:version', wrap(() => app.getVersion()));
-    ipcMain.handle('app:checkUpdate', wrap(() => checkForUpdates(app.getVersion())));
+    ipcMain.handle('app:checkUpdate', wrapNow(() => checkForUpdates(app.getVersion())));
     ipcMain.handle('app:downloadUpdate', wrap((url) => {
       if (win && typeof url === 'string' && /^https:\/\//i.test(url)) win.webContents.downloadURL(url);
       return true;
@@ -297,7 +305,6 @@ if (!app.requestSingleInstanceLock()) {
       return true;
     }));
 
-    createWindow();
   });
 
   app.on('window-all-closed', () => app.quit());

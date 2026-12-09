@@ -20,7 +20,7 @@ async function fetchYts(base, query) {
   const url = `${base}/api/v2/list_movies.json?query_term=${encodeURIComponent(query)}&limit=30&sort_by=seeds`;
   const res = await fetch(url, {
     headers: { Accept: 'application/json', 'User-Agent': 'StreamLite/1.2' },
-    signal: AbortSignal.timeout(12000)
+    signal: AbortSignal.timeout(6000)
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
@@ -32,17 +32,15 @@ module.exports = {
 
   async search(query) {
     let json = null;
-    let lastErr = null;
-    for (const base of MIRRORS) {
-      try {
-        json = await fetchYts(base, query);
-        if (json && json.status === 'ok') break;
-      } catch (err) {
-        lastErr = err;
-      }
-    }
-    if (!json || json.status !== 'ok') {
-      throw new Error(lastErr ? lastErr.message : 'YTS unreachable');
+    try {
+      // all mirrors at once, first valid answer wins
+      json = await Promise.any(MIRRORS.map(async (base) => {
+        const j = await fetchYts(base, query);
+        if (!j || j.status !== 'ok') throw new Error('bad response');
+        return j;
+      }));
+    } catch (err) {
+      throw new Error('YTS unreachable');
     }
 
     const movies = (json.data && json.data.movies) || [];

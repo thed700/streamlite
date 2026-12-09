@@ -82,7 +82,7 @@ jobs:
 
       - name: Sync web UI assets to Android
         run: |
-          cp src/renderer/index.html src/renderer/styles.css src/renderer/app.js src/renderer/web-api.js android/app/src/main/assets/www/
+          cp src/renderer/index.html src/renderer/styles.css src/renderer/polish.css src/renderer/app.js src/renderer/enhance.js src/renderer/web-api.js android/app/src/main/assets/www/
 
       - uses: actions/setup-java@v4
         with:
@@ -97,12 +97,12 @@ jobs:
         run: gradle -p android assembleDebug --no-daemon --stacktrace
 
       - name: Name the APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk StreamLite-Android-2.3.0.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk StreamLite-Android-2.4.0.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: StreamLite-android
-          path: StreamLite-Android-2.3.0.apk
+          path: StreamLite-Android-2.4.0.apk
           if-no-files-found: error
 
   release:

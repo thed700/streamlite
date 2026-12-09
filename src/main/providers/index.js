@@ -21,6 +21,24 @@ const TRACKERS = [
 
 let customAddons = [];
 
+// ---- speed: tiny result cache + "first useful answer wins" aggregation ----
+const CACHE_TTL = 5 * 60 * 1000;
+const cache = new Map(); // key -> { t, items }
+const HARD_DEADLINE_MS = 7000;   // never wait longer than this for slow sources
+const GRACE_MS = 1200;           // after the first results land, wait this long for the others
+
+const cacheGet = (k) => {
+  const e = cache.get(k);
+  if (e && Date.now() - e.t < CACHE_TTL) return e.items;
+  cache.delete(k);
+  return null;
+};
+const cacheSet = (k, items) => {
+  if (!items || !items.length) return;
+  cache.set(k, { t: Date.now(), items });
+  if (cache.size > 60) cache.delete(cache.keys().next().value);
+};
+
 function normalizeAddonBase(rawUrl) {
   const u = String(rawUrl || '').trim().replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(u)) return null;
@@ -122,6 +140,9 @@ module.exports = {
     if (!q) return [];
 
     if (!providerId || providerId === 'all') {
+      const ckey = `all|${q.toLowerCase()}`;
+      const hit = cacheGet(ckey);
+      if (hit) return hit;
       const allTasks = [
         ...PROVIDERS.map(async (p) => {
           const items = await p.search(q);
@@ -138,7 +159,30 @@ module.exports = {
         })
       ];
 
-      const settled = await Promise.allSettled(allTasks);
+      // Collect results as they arrive instead of waiting for the slowest source.
+      const settled = await new Promise((resolve) => {
+        const out = [];
+        let pending = allTasks.length;
+        let graceTimer = null;
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(hardTimer);
+          clearTimeout(graceTimer);
+          resolve(out);
+        };
+        const hardTimer = setTimeout(finish, HARD_DEADLINE_MS);
+        for (const t of allTasks) {
+          t.then(
+            (value) => {
+              out.push({ status: 'fulfilled', value });
+              if (value && value.length && !graceTimer) graceTimer = setTimeout(finish, GRACE_MS);
+            },
+            (reason) => out.push({ status: 'rejected', reason })
+          ).finally(() => { if (--pending === 0) finish(); });
+        }
+      });
       const seen = new Map();
       const extra = [];
       let anySuccess = false;
@@ -155,9 +199,11 @@ module.exports = {
         }
       }
       if (!anySuccess) throw new Error('All sources timed out or failed.');
-      return [...seen.values(), ...extra]
+      const merged = [...seen.values(), ...extra]
         .sort((a, b) => (b.seeders || 0) - (a.seeders || 0))
         .slice(0, 150);
+      cacheSet(ckey, merged);
+      return merged;
     }
 
     const custom = customAddons.find((a) => a.id === providerId);

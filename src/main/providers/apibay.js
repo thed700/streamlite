@@ -19,7 +19,7 @@ async function fetchJson(base, query) {
   const url = `${base}/q.php?q=${encodeURIComponent(query)}&cat=200`; // 200 = all video
   const res = await fetch(url, {
     headers: { Accept: 'application/json', 'User-Agent': 'StreamLite/1.0' },
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(7000)
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

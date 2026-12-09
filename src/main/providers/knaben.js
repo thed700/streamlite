@@ -37,7 +37,7 @@ module.exports = {
         size: 60,
         hide_unsafe: true
       }),
-      signal: AbortSignal.timeout(12000)
+      signal: AbortSignal.timeout(7000)
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();

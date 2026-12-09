@@ -48,6 +48,8 @@ import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.PlayerView;
@@ -88,7 +90,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -106,7 +110,14 @@ public class MainActivity extends Activity {
             + "&tr=udp%3A%2F%2Ftracker.torrent.eu.org%3A451%2Fannounce"
             + "&tr=udp%3A%2F%2Fopen.stealth.si%3A80%2Fannounce"
             + "&tr=udp%3A%2F%2Fexodus.desync.com%3A6969%2Fannounce"
-            + "&tr=udp%3A%2F%2Ftracker.openbittorrent.com%3A6969%2Fannounce";
+            + "&tr=udp%3A%2F%2Ftracker.openbittorrent.com%3A6969%2Fannounce"
+            + "&tr=udp%3A%2F%2Fopen.demonii.com%3A1337%2Fannounce"
+            + "&tr=udp%3A%2F%2Fexplodie.org%3A6969%2Fannounce"
+            + "&tr=udp%3A%2F%2Ftracker.moeking.me%3A6969%2Fannounce"
+            + "&tr=udp%3A%2F%2Fopentracker.io%3A6969%2Fannounce"
+            + "&tr=udp%3A%2F%2Fp4p.arenabg.com%3A1337%2Fannounce"
+            + "&tr=udp%3A%2F%2Ftracker.dler.org%3A6969%2Fannounce"
+            + "&tr=https%3A%2F%2Ftracker.tamersunion.org%3A443%2Fannounce";
 
     private SharedPreferences prefs;
     private WebView web;
@@ -135,6 +146,9 @@ public class MainActivity extends Activity {
     private int httpPort = 0;
     private volatile boolean running = true;
     private volatile int streamSessionId = 0;
+    private final Object torrentLock = new Object();
+    private volatile String activeMime = "video/mp4";
+    private volatile long activeFileOffset = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -144,6 +158,8 @@ public class MainActivity extends Activity {
         cacheDir = new File(getCacheDir(), "streamlite-torrents");
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#0c0c10"));
+        getWindow().setStatusBarColor(Color.parseColor("#0c0c10"));
+        getWindow().setNavigationBarColor(Color.parseColor("#09090d"));
         setContentView(root);
 
         if (Build.VERSION.SDK_INT >= 33) {
@@ -153,13 +169,14 @@ public class MainActivity extends Activity {
         }
 
         TorrentForegroundService.setOnStopCallback(() -> runOnUiThread(() -> {
-            streamSessionId++;
+            final int sid = ++streamSessionId;
             closeExoPlayer(true);
-            bg.execute(this::stopNativeTorrent);
+            bg.execute(() -> { synchronized (torrentLock) { if (sid == streamSessionId) stopNativeTorrentLocked(); } });
         }));
 
         startHttpServer();
         startStatsTicker();
+        bg.execute(() -> { try { ensureLtSession(); } catch (Throwable ignored) { } });
 
         String saved = prefs.getString(KEY_URL, "");
         if (!saved.isEmpty()) {
@@ -225,24 +242,60 @@ public class MainActivity extends Activity {
         return url;
     }
 
-    private void waitForPiece(int piece, int sid) {
+    private int pieceForOffset(long filePos) {
+        if (activePieceLength <= 0) return activeFirstPiece;
+        long abs = activeFileOffset + filePos;
+        int p = (int) (abs / activePieceLength);
+        return Math.max(activeFirstPiece, Math.min(activeLastPiece, p));
+    }
+
+    /** Ask libtorrent for the next few pieces right after the playback position (smooth streaming + fast seek). */
+    private void prefetchAhead(int piece) {
         TorrentHandle th = activeHandle;
         if (th == null || activePieceLength <= 0) return;
         try {
-            if (!th.havePiece(piece)) {
-                th.piecePriority(piece, Priority.TOP_PRIORITY);
-                th.setPieceDeadline(piece, 0);
-                long deadline = System.currentTimeMillis() + 25000;
-                while (running && sid == streamSessionId && System.currentTimeMillis() < deadline) {
-                    if (th.havePiece(piece)) break;
-                    Thread.sleep(150);
-                }
+            int window = Math.max(6, Math.min(40, (int) ((12L * 1024 * 1024) / activePieceLength)));
+            for (int k = 0; k <= window; k++) {
+                int p = piece + k;
+                if (p > activeLastPiece) break;
+                if (th.havePiece(p)) continue;
+                th.piecePriority(p, Priority.TOP_PRIORITY);
+                th.setPieceDeadline(p, 150 + k * 250);
             }
         } catch (Exception ignored) { }
     }
 
+    /** @return true when the piece is on disk, false on timeout / cancel. */
+    private boolean waitForPiece(int piece, int sid) {
+        TorrentHandle th = activeHandle;
+        if (th == null || activePieceLength <= 0) return true;
+        try {
+            if (th.havePiece(piece)) return true;
+            th.piecePriority(piece, Priority.TOP_PRIORITY);
+            th.setPieceDeadline(piece, 0);
+            long deadline = System.currentTimeMillis() + 45000;
+            while (running && sid == streamSessionId && System.currentTimeMillis() < deadline) {
+                if (th.havePiece(piece)) return true;
+                Thread.sleep(40);
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    private static String mimeFor(String name) {
+        String n = name == null ? "" : name.toLowerCase(Locale.US);
+        if (n.endsWith(".mkv")) return "video/x-matroska";
+        if (n.endsWith(".webm")) return "video/webm";
+        if (n.endsWith(".avi")) return "video/x-msvideo";
+        if (n.endsWith(".mov")) return "video/quicktime";
+        if (n.endsWith(".ts")) return "video/mp2t";
+        return "video/mp4";
+    }
+
     private void handleHttpClient(Socket client) {
         try (Socket s = client) {
+            s.setTcpNoDelay(true);
+            s.setSendBufferSize(256 * 1024);
             BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
             String reqLine = br.readLine();
             if (reqLine == null) return;
@@ -256,12 +309,13 @@ public class MainActivity extends Activity {
                     rangeHdr = line.substring(6).trim();
                 }
             }
-            OutputStream out = s.getOutputStream();
+            OutputStream out = new java.io.BufferedOutputStream(s.getOutputStream(), 131072);
 
             if (path.startsWith("/sub/")) {
                 int idx = Integer.parseInt(path.substring(5));
                 if (idx < 0 || idx >= activeSubFiles.size()) {
-                    out.write("HTTP/1.1 404 Not Found\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
                     return;
                 }
                 File sf = activeSubFiles.get(idx);
@@ -275,8 +329,9 @@ public class MainActivity extends Activity {
 
             File f = activeVideoFile;
             long total = activeVideoSize > 0 ? activeVideoSize : (f != null ? f.length() : 0);
-            if (f == null || !f.exists() || total <= 0 || !path.startsWith("/video")) {
-                out.write("HTTP/1.1 404 Not Found\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            if (f == null || total <= 0 || !path.startsWith("/video")) {
+                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                out.flush();
                 return;
             }
 
@@ -285,39 +340,58 @@ public class MainActivity extends Activity {
             int status = 200;
             if (rangeHdr != null && rangeHdr.startsWith("bytes=")) {
                 String[] r = rangeHdr.substring(6).split("-", -1);
-                if (!r[0].isEmpty()) start = Long.parseLong(r[0]);
-                if (r.length > 1 && !r[1].isEmpty()) end = Math.min(Long.parseLong(r[1]), total - 1);
-                status = 206;
+                try {
+                    if (r[0].isEmpty()) {
+                        long suffix = Long.parseLong(r[1]);          // bytes=-N  (last N bytes)
+                        start = Math.max(0, total - suffix);
+                    } else {
+                        start = Long.parseLong(r[0]);
+                        if (r.length > 1 && !r[1].isEmpty()) end = Math.min(Long.parseLong(r[1]), total - 1);
+                    }
+                    status = 206;
+                } catch (NumberFormatException ignored) { start = 0; end = total - 1; }
             }
             if (start > end || start >= total) {
-                out.write(("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + total + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                out.write(("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + total + "\r\nContent-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                out.flush();
                 return;
             }
 
             long len = end - start + 1;
             StringBuilder hdr = new StringBuilder();
             hdr.append("HTTP/1.1 ").append(status == 206 ? "206 Partial Content" : "200 OK").append("\r\n");
-            hdr.append("Content-Type: video/mp4\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n");
+            hdr.append("Content-Type: ").append(activeMime).append("\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n");
             if (status == 206) hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(total).append("\r\n");
             hdr.append("Content-Length: ").append(len).append("\r\nConnection: close\r\n\r\n");
             out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
             if ("HEAD".equalsIgnoreCase(method)) { out.flush(); return; }
+            out.flush();
 
             int sid = streamSessionId;
+            int lastPrefetched = -1;
+            // The file may not exist on disk yet (libtorrent creates it with the first written piece).
+            long waitFile = System.currentTimeMillis() + 45000;
+            while (!f.exists() && running && sid == streamSessionId && System.currentTimeMillis() < waitFile) Thread.sleep(50);
+            if (!f.exists()) return;
+
             try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
                 long pos = start;
                 long left = len;
-                byte[] buf = new byte[65536];
+                byte[] buf = new byte[131072];
                 while (left > 0 && running && sid == streamSessionId) {
+                    int toRead = (int) Math.min(buf.length, left);
                     if (activePieceLength > 0) {
-                        int piece = Math.min(activeLastPiece, activeFirstPiece + (int) (pos / activePieceLength));
-                        waitForPiece(piece, sid);
+                        int piece = pieceForOffset(pos);
+                        if (piece != lastPrefetched) { prefetchAhead(piece); lastPrefetched = piece; }
+                        if (!waitForPiece(piece, sid)) return;        // closing the socket lets the player retry
+                        long abs = activeFileOffset + pos;
+                        long untilBoundary = activePieceLength - (abs % activePieceLength);
+                        toRead = (int) Math.min(toRead, untilBoundary);   // never cross into a piece we do not have yet
                     }
                     raf.seek(pos);
-                    int toRead = (int) Math.min(buf.length, left);
                     int n = raf.read(buf, 0, toRead);
                     if (n <= 0) {
-                        Thread.sleep(150);
+                        Thread.sleep(40);
                         continue;
                     }
                     out.write(buf, 0, n);
@@ -508,6 +582,21 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(13);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor("#66000000"));
+        bg.setCornerRadius(dp(20));
+        bg.setStroke(dp(1), Color.parseColor("#33FFFFFF"));
+        b.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, dp(8), 0);
+        b.setLayoutParams(lp);
         b.setFocusable(true);
         b.setOnClickListener(listener);
         return b;
@@ -575,9 +664,12 @@ public class MainActivity extends Activity {
         LinearLayout topActions = new LinearLayout(this);
         topActions.setOrientation(LinearLayout.HORIZONTAL);
         topActions.setGravity(Gravity.CENTER_VERTICAL);
-        topActions.setPadding(dp(12), dp(12), dp(12), dp(12));
+        topActions.setPadding(dp(14), dp(14), dp(14), dp(28));
+        topActions.setBackground(new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.parseColor("#CC000000"), Color.TRANSPARENT}));
 
-        topActions.addView(makeOverlayBtn("Back", v -> closeExoPlayer(true)));
+        topActions.addView(makeOverlayBtn("‹  Back", v -> closeExoPlayer(true)));
 
         if (quality != null && !quality.isEmpty()) {
             TextView qBadge = new TextView(this);
@@ -593,20 +685,54 @@ public class MainActivity extends Activity {
         topActions.addView(makeOverlayBtn("Cast", v -> launchCastIntent(streamUrl, title)));
         topActions.addView(makeOverlayBtn("VLC", v -> launchExternalVideo(streamUrl, title)));
 
-        nativePlayerWrap.addView(topActions, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
+        android.widget.HorizontalScrollView topScroll = new android.widget.HorizontalScrollView(this);
+        topScroll.setHorizontalScrollBarEnabled(false);
+        topScroll.addView(topActions);
+        nativePlayerWrap.addView(topScroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
         root.addView(nativePlayerWrap, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                 .setConnectTimeoutMs(15000)
                 .setReadTimeoutMs(30000)
                 .setAllowCrossProtocolRedirects(true);
-        exoPlayer = new ExoPlayer.Builder(this)
+        DefaultRenderersFactory renderers = new DefaultRenderersFactory(this)
+                .setEnableDecoderFallback(true)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(20000, 90000, 1200, 2500)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build();
+        exoPlayer = new ExoPlayer.Builder(this, renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
+                .setLoadControl(loadControl)
+                .setSeekBackIncrementMs(10000)
+                .setSeekForwardIncrementMs(10000)
                 .build();
         exoPlayer.addListener(new Player.Listener() {
+            int retries = 0;
             @Override
             public void onPlayerError(PlaybackException error) {
-                Toast.makeText(MainActivity.this, "Format issue — tap 'VLC' or 'Cast' above.", Toast.LENGTH_LONG).show();
+                boolean io = error.errorCode >= PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                        && error.errorCode < PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED;
+                if (io && retries < 4 && exoPlayer != null) {
+                    retries++;
+                    long pos = exoPlayer.getCurrentPosition();
+                    Toast.makeText(MainActivity.this, "Buffering… (" + retries + "/4)", Toast.LENGTH_SHORT).show();
+                    exoPlayer.prepare();
+                    exoPlayer.seekTo(pos);
+                    exoPlayer.setPlayWhenReady(true);
+                    return;
+                }
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("This format can't be played inside the app")
+                        .setMessage("Code: " + error.getErrorCodeName() + "\nThe video uses a codec this phone cannot decode. Open it in VLC / MX Player — it keeps streaming from StreamLite.")
+                        .setPositiveButton("Open in VLC / MX", (d, w) -> launchExternalVideo(streamUrl, title))
+                        .setNegativeButton("Close", null)
+                        .show();
+            }
+            @Override
+            public void onPlaybackStateChanged(int state) {
+                if (state == Player.STATE_READY) retries = 0;
             }
         });
         playerView.setPlayer(exoPlayer);
@@ -804,8 +930,8 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String stop() {
-            streamSessionId++;
-            bg.execute(MainActivity.this::stopNativeTorrent);
+            final int sid = ++streamSessionId;
+            bg.execute(() -> { synchronized (torrentLock) { if (sid == streamSessionId) stopNativeTorrentLocked(); } });
             return "{\"ok\":true,\"data\":null}";
         }
 
@@ -1152,6 +1278,10 @@ public class MainActivity extends Activity {
     }
 
     private void stopNativeTorrent() {
+        synchronized (torrentLock) { stopNativeTorrentLocked(); }
+    }
+
+    private void stopNativeTorrentLocked() {
         if (activeHandle != null && ltSession != null) {
             try { ltSession.remove(activeHandle); } catch (Exception ignored) { }
             activeHandle = null;
@@ -1168,8 +1298,15 @@ public class MainActivity extends Activity {
     }
 
     private JSONObject startNativeTorrent(String source, String title, JSONObject debrid) throws Exception {
-        int sid = ++streamSessionId;
-        stopNativeTorrent();
+        final int sid = ++streamSessionId;
+        synchronized (torrentLock) {
+            if (sid != streamSessionId) throw new Exception("Cancelled");
+            return startNativeTorrentLocked(sid, source, title, debrid);
+        }
+    }
+
+    private JSONObject startNativeTorrentLocked(int sid, String source, String title, JSONObject debrid) throws Exception {
+        stopNativeTorrentLocked();
         activeStreamTitle = (title != null && !title.isEmpty()) ? title : "StreamLite";
 
         // Optional Debrid instant HTTPS stream
@@ -1237,13 +1374,25 @@ public class MainActivity extends Activity {
         if (!targetDir.exists()) targetDir.mkdirs();
 
         ltSession.download(ti, targetDir, null, prios, null, TorrentFlags.SEQUENTIAL_DOWNLOAD);
-        TorrentHandle th = ltSession.find(ti.infoHash());
+        // download() is asynchronous: the handle appears a moment later, so wait for it.
+        TorrentHandle th = null;
+        long handleDeadline = System.currentTimeMillis() + 8000;
+        while (th == null && sid == streamSessionId && System.currentTimeMillis() < handleDeadline) {
+            th = ltSession.find(ti.infoHash());
+            if (th == null) Thread.sleep(50);
+        }
+        if (sid != streamSessionId) throw new Exception("Cancelled");
+        if (th == null) throw new Exception("Torrent engine did not start. Try again.");
         activeHandle = th;
 
-        int pieceLen = ti.pieceLength();
-        int firstPiece = ti.files().pieceIndexAtFile(bestIdx);
-        int lastPiece = (int) Math.min(ti.numPieces() - 1, firstPiece + Math.max(0, (bestSize - 1) / Math.max(1, pieceLen)));
+        int pieceLen = Math.max(1, ti.pieceLength());
+        long fileOffset = 0;
+        for (int i = 0; i < bestIdx; i++) fileOffset += ti.files().fileSize(i);
+        int firstPiece = (int) (fileOffset / pieceLen);
+        int lastPiece = (int) Math.min(ti.numPieces() - 1, (fileOffset + bestSize - 1) / pieceLen);
 
+        activeFileOffset = fileOffset;
+        activeMime = mimeFor(ti.files().fileName(bestIdx));
         activePieceLength = pieceLen;
         activeFirstPiece = firstPiece;
         activeLastPiece = lastPiece;
@@ -1252,13 +1401,15 @@ public class MainActivity extends Activity {
 
         if (th != null) {
             th.resume();
-            for (int p = firstPiece; p <= Math.min(lastPiece, firstPiece + 3); p++) {
+            int headPieces = Math.max(3, (int) Math.min(40, (6L * 1024 * 1024) / pieceLen));
+            int tailPieces = Math.max(2, (int) Math.min(20, (3L * 1024 * 1024) / pieceLen));
+            for (int p = firstPiece; p <= Math.min(lastPiece, firstPiece + headPieces); p++) {
                 th.piecePriority(p, Priority.TOP_PRIORITY);
-                th.setPieceDeadline(p, 0);
+                th.setPieceDeadline(p, (p - firstPiece) * 120);
             }
-            for (int p = Math.max(firstPiece, lastPiece - 1); p <= lastPiece; p++) {
+            for (int p = Math.max(firstPiece, lastPiece - tailPieces); p <= lastPiece; p++) {
                 th.piecePriority(p, Priority.TOP_PRIORITY);
-                th.setPieceDeadline(p, 0);
+                th.setPieceDeadline(p, 800 + (lastPiece - p) * 120);
             }
         }
 
@@ -1276,12 +1427,12 @@ public class MainActivity extends Activity {
         }
 
         emitJsStatus("Buffering video header...");
-        long deadline = System.currentTimeMillis() + 50000;
+        long deadline = System.currentTimeMillis() + 60000;
         while (sid == streamSessionId && System.currentTimeMillis() < deadline) {
             emitJsStats(th);
-            boolean ready = activeVideoFile.exists() && (th == null || (th.havePiece(firstPiece) && (firstPiece == lastPiece || th.havePiece(firstPiece + 1))));
+            boolean ready = th.havePiece(firstPiece) && (firstPiece == lastPiece || th.havePiece(firstPiece + 1));
             if (ready) break;
-            Thread.sleep(500);
+            Thread.sleep(150);
         }
 
         String fileUrl = "http://127.0.0.1:" + httpPort + "/video";
@@ -1301,9 +1452,59 @@ public class MainActivity extends Activity {
     // ---------- Android Direct Provider Search ----------
 
     private JSONArray performAndroidSearch(String provider, String query) throws Exception {
+        if (query == null || query.trim().isEmpty()) return new JSONArray();
+        final String q = query.trim();
+        final boolean all = provider == null || provider.isEmpty() || "all".equals(provider);
+        List<String> ids = new ArrayList<>();
+        if (all) ids.addAll(Arrays.asList("yts", "apibay", "knaben", "torrentio")); else ids.add(provider);
+
+        // Run every source in parallel; wait at most ~7s and keep whatever arrived (no more slow sequential waiting).
+        List<Future<JSONArray>> futures = new ArrayList<>();
+        for (final String id : ids) {
+            futures.add(bg.submit((Callable<JSONArray>) () -> {
+                try { return searchOneProvider(id, q); } catch (Exception e) { return new JSONArray(); }
+            }));
+        }
         Map<String, JSONObject> dedup = new LinkedHashMap<>();
         List<JSONObject> extra = new ArrayList<>();
-        boolean all = "all".equals(provider) || provider.isEmpty();
+        long hardDeadline = System.currentTimeMillis() + 7000;
+        long softDeadline = Long.MAX_VALUE;
+        int done = 0;
+        boolean[] taken = new boolean[futures.size()];
+        while (done < futures.size() && System.currentTimeMillis() < Math.min(hardDeadline, softDeadline)) {
+            for (int i = 0; i < futures.size(); i++) {
+                if (taken[i] || !futures.get(i).isDone()) continue;
+                taken[i] = true;
+                done++;
+                try {
+                    JSONArray arr = futures.get(i).get();
+                    for (int k = 0; k < arr.length(); k++) {
+                        JSONObject it = arr.getJSONObject(k);
+                        String link = it.optString("link", "");
+                        java.util.regex.Matcher hm = Pattern.compile("btih:([a-fA-F0-9]{40})").matcher(link);
+                        String hash = hm.find() ? hm.group(1).toLowerCase(Locale.US) : "";
+                        if (hash.isEmpty()) { extra.add(it); continue; }
+                        JSONObject prev = dedup.get(hash);
+                        if (prev == null || it.optInt("seeders", 0) > prev.optInt("seeders", 0)) dedup.put(hash, it);
+                    }
+                } catch (Exception ignored) { }
+                // once something is in, give the slower sources only 1.5 more seconds
+                if (!dedup.isEmpty() && softDeadline == Long.MAX_VALUE) softDeadline = System.currentTimeMillis() + 1500;
+            }
+            if (done < futures.size()) Thread.sleep(40);
+        }
+        for (Future<JSONArray> f : futures) if (!f.isDone()) f.cancel(true);
+        List<JSONObject> merged = new ArrayList<>(dedup.values());
+        merged.addAll(extra);
+        Collections.sort(merged, (a, b) -> Integer.compare(b.optInt("seeders", 0), a.optInt("seeders", 0)));
+        if (merged.isEmpty()) throw new Exception("No results. Check your internet connection or try another title.");
+        return new JSONArray(merged);
+    }
+
+    private JSONArray searchOneProvider(String provider, String query) throws Exception {
+        Map<String, JSONObject> dedup = new LinkedHashMap<>();
+        List<JSONObject> extra = new ArrayList<>();
+        boolean all = false;
 
         if (all || "yts".equals(provider)) {
             for (String mirror : new String[]{"https://yts.mx", "https://yts.lt", "https://yts.ag"}) {
@@ -1538,11 +1739,13 @@ public class MainActivity extends Activity {
 
     private byte[] httpGetBytes(String urlStr) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-        c.setConnectTimeout(10000);
-        c.setReadTimeout(12000);
+        c.setConnectTimeout(5000);
+        c.setReadTimeout(8000);
         c.setRequestProperty("User-Agent", "StreamLite/2.0");
-        try (InputStream in = c.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192];
+        c.setRequestProperty("Accept-Encoding", "gzip");
+        try (InputStream raw = c.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            InputStream in = "gzip".equalsIgnoreCase(c.getContentEncoding()) ? new java.util.zip.GZIPInputStream(raw) : raw;
+            byte[] buf = new byte[16384];
             int n;
             while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
             return bos.toByteArray();
@@ -1555,8 +1758,8 @@ public class MainActivity extends Activity {
         HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
         c.setRequestMethod("POST");
         c.setDoOutput(true);
-        c.setConnectTimeout(10000);
-        c.setReadTimeout(12000);
+        c.setConnectTimeout(5000);
+        c.setReadTimeout(8000);
         c.setRequestProperty("Content-Type", "application/json");
         c.setRequestProperty("User-Agent", "StreamLite/2.0");
         try (OutputStream os = c.getOutputStream()) {

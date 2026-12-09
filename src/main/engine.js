@@ -16,6 +16,20 @@ const MIME = {
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm',
   '.mkv': 'video/x-matroska', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo'
 };
+// Extra fast public trackers: more peers sooner = faster start. Added only to magnets that carry few trackers.
+const FAST_TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.tracker.cl:1337/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'udp://tracker.openbittorrent.com:6969/announce',
+  'udp://open.demonii.com:1337/announce',
+  'udp://explodie.org:6969/announce',
+  'udp://opentracker.io:6969/announce',
+  'udp://tracker.dler.org:6969/announce',
+  'https://tracker.tamersunion.org:443/announce'
+];
 const CACHE_DIR = path.join(os.tmpdir(), 'streamlite-cache');
 const HEAD_BYTES = 4 * 1024 * 1024;
 const TAIL_BYTES = 3 * 1024 * 1024;
@@ -327,8 +341,11 @@ class Engine {
         : this.cacheDir;
       await fs.promises.mkdir(targetDir, { recursive: true });
       let finalSource = source;
-      if (/^magnet:/i.test(finalSource) && this.customTrackers.length) {
-        finalSource += this.customTrackers.map((t) => `&tr=${encodeURIComponent(t)}`).join('');
+      if (/^magnet:/i.test(finalSource)) {
+        const have = (finalSource.match(/[?&]tr=/g) || []).length;
+        const extra = [...this.customTrackers, ...(have < 6 ? FAST_TRACKERS : [])]
+          .filter((t) => !finalSource.includes(encodeURIComponent(t)));
+        finalSource += extra.map((t) => `&tr=${encodeURIComponent(t)}`).join('');
       }
       const torrent = await this._addTorrent(finalSource, targetDir);
       if (id !== this.session) throw new Error('Cancelled');
@@ -359,7 +376,7 @@ class Engine {
       this._status('Reading video & subtitle tracks...');
       const ctl = new AbortController();
       this.probeCtrl = ctl;
-      const info = await probe(fileUrl, 45000, ctl.signal);
+      const info = await probe(fileUrl, 30000, ctl.signal);
       if (this.probeCtrl === ctl) this.probeCtrl = null;
       if (id !== this.session) throw new Error('Cancelled');
 

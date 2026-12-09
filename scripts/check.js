@@ -23,7 +23,7 @@ for (const f of files) {
 }
 
 // Android bundle must mirror the renderer files
-for (const f of ['index.html', 'styles.css', 'app.js', 'enhance.js', 'web-api.js']) {
+for (const f of ['index.html', 'styles.css', 'polish.css', 'app.js', 'enhance.js', 'web-api.js']) {
   const a = path.join(root, 'src/renderer', f);
   const b = path.join(root, 'android/app/src/main/assets/www', f);
   if (!fs.existsSync(b) || fs.readFileSync(a, 'utf8') !== fs.readFileSync(b, 'utf8')) {
