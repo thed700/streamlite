@@ -17,3 +17,12 @@
 
 ## UI (ikkala platforma)
 - `src/renderer/polish.css`: shisha effektli panel, gradient tugmalar, poster hover/shimmer, yangi hero, plavayuvchi pastki navigatsiya (telefonda), safe-area, katta tugmalar.
+
+## 2.4 (2-qism) — istalgan havola, yuklab olish menejeri, yengillik
+- **Istalgan havola:** qidiruv/Play maydoniga magnet, .torrent, to'g'ridan-to'g'ri MP4/MKV/WebM, M3U8 yoki sahifa havolasi (YouTube, Vimeo…) qo'ying.
+  Sahifa havolalari uchun yt-dlp birinchi marta ishlatilganda bir marta yuklanadi (o'rnatuvchi hajmi o'smaydi), keyin avtomatik yangilanadi.
+  Referer/sarlavha talab qiladigan saytlar, alohida video+audio oqimlar (YouTube 1080p) lokal proksi + ffmpeg orqali birlashtiriladi.
+- **Android:** to'g'ridan-to'g'ri video va HLS (.m3u8) havolalar ExoPlayer'da ishlaydi. Sahifa havolalari (YouTube) uchun PC ilovasi yoki PC Remote rejimi kerak.
+- **Yuklab olish menejeri:** progress, tezlik, qolgan vaqt, pauza/davom/bekor, Open / Show in folder, tarix (saqlanadi), "Clear finished".
+- **Hero xatosi:** nuqtalar tugmalarga yopishib qolardi — endi tugmalar ostida, oraliq bilan.
+- **Yengillik:** cheksiz animatsiyalar va ko'p blur qatlamlari olib tashlandi; kam ishlatiladigan modullar (dlna, trakt, discord, remote…) kerak bo'lganda yuklanadi.

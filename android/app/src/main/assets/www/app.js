@@ -1208,7 +1208,7 @@ $('#searchForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const q = $('#q').value.trim();
   if (!q) return;
-  const direct = parseLink(q);
+  const direct = parseLink(q) || (/^https?:\/\/\S+$/i.test(q) ? q : null);
   if (direct) {
     $('#q').value = '';
     play({ title: titleFromLink(direct), link: direct });
@@ -1301,8 +1301,8 @@ function titleFromLink(link) {
 $('#linkForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const raw = $('#linkInput').value.trim();
-  const link = parseLink(raw) || (/^https?:\/\/\S+$/i.test(raw) ? raw : null);
-  if (!link) { setNotice('That does not look like a magnet link, .torrent URL, or info-hash.', true); return; }
+  const link = parseLink(raw) || (/^https?:\/\/\S+$/i.test(raw) ? raw : /^(www\.)?[\w-]+(\.[\w-]+)+\/\S*$/i.test(raw) ? 'https://' + raw : null);
+  if (!link) { setNotice('Paste a video link: magnet, .torrent, MP4/MKV/M3U8 or a page like YouTube.', true); return; }
   $('#linkInput').value = '';
   play({ title: titleFromLink(link), link });
 });
@@ -1929,13 +1929,6 @@ function renderStats() {
 
 api.onStats((s) => { lastStats = s; renderStats(); updateOverlayDetail(); });
 api.onStatus((t) => { if (overlayVisible() && !S) { setOverlay(t); updateOverlayDetail(); } });
-api.onDownload((d) => {
-  if (d.state === 'started') toast('Downloading “' + d.name + '”… keep the player open until it finishes.', 0);
-  else if (d.state === 'progress') toast('Downloading “' + d.name + '” — ' + (d.total ? Math.round((d.received / d.total) * 100) + '%' : fmtSize(d.received)), 0);
-  else if (d.state === 'completed') toast('Saved to ' + d.path, 8000);
-  else if (d.state === 'cancelled') toast('Download cancelled.');
-  else toast('Download failed. Keep the player open while downloading.');
-});
 
 ['timeupdate', 'progress', 'play', 'pause', 'volumechange', 'durationchange'].forEach((ev) => v.addEventListener(ev, updateUi));
 v.addEventListener('playing', () => setOverlay(null));
@@ -2314,21 +2307,93 @@ if ($('#iptvLoadBtn')) {
   });
 }
 
-// Offline Download Manager tracking
+// Download manager: live progress, speed, ETA, pause/resume/cancel, open / show in folder. Light: one DOM node per item, patched in place.
+const DL_KEY = 'sl_downloads_v1';
 const dlMap = new Map();
-api.onDownload((d) => {
-  if (!d || !d.name) return;
-  dlMap.set(d.name, d);
+const dlNodes = new Map();
+try { for (const d of JSON.parse(localStorage.getItem(DL_KEY) || '[]')) dlMap.set('h' + d.id + d.name, d); } catch { /* ignore */ }
+const dlKey = (d) => (d.state === 'completed' || d.hist ? 'h' : 'l') + d.id + d.name;
+function dlSave() {
+  const done = [...dlMap.values()].filter((d) => d.state === 'completed').slice(-30).map((d) => ({ id: d.id, name: d.name, state: 'completed', path: d.path, total: d.total, hist: true }));
+  try { localStorage.setItem(DL_KEY, JSON.stringify(done)); } catch { /* ignore */ }
+}
+function fmtEta(sec) {
+  if (!isFinite(sec) || sec <= 0) return '';
+  if (sec < 60) return Math.ceil(sec) + 's';
+  if (sec < 3600) return Math.floor(sec / 60) + 'm ' + Math.ceil(sec % 60) + 's';
+  return Math.floor(sec / 3600) + 'h ' + Math.floor((sec % 3600) / 60) + 'm';
+}
+function dlRender(key) {
   const box = $('#downloadMgrList');
   if (!box) return;
-  box.replaceChildren();
-  for (const [name, info] of dlMap.entries()) {
-    const pct = info.total ? `${Math.round((info.received / info.total) * 100)}%` : info.state;
-    const row = el('div', 'row item');
-    row.append(el('span', 'title', name), el('span', 'size', `${info.state} (${pct})`));
-    box.append(row);
+  const d = dlMap.get(key);
+  let node = dlNodes.get(key);
+  if (!d) { if (node) node.remove(); dlNodes.delete(key); dlEmpty(); return; }
+  if (!node) {
+    node = el('div', 'dl-card');
+    node.innerHTML = '<div class="dl-top"><span class="dl-name"></span><span class="dl-pct"></span></div>' +
+      '<div class="dl-bar"><i></i></div><div class="dl-meta"></div><div class="dl-actions"></div>';
+    box.prepend(node);
+    dlNodes.set(key, node);
   }
+  const live = d.state === 'started' || d.state === 'progress';
+  const active = live || d.state === 'interrupted';
+  const pct = d.total ? Math.min(100, (d.received / d.total) * 100) : d.state === 'completed' ? 100 : 0;
+  node.dataset.state = d.state;
+  node.querySelector('.dl-name').textContent = d.name;
+  node.querySelector('.dl-name').title = d.name;
+  node.querySelector('.dl-pct').textContent = d.state === 'completed' ? 'Done' : d.state === 'cancelled' ? 'Cancelled' : d.state === 'interrupted' ? 'Failed' : d.total ? Math.round(pct) + '%' : '';
+  node.querySelector('.dl-bar > i').style.transform = `scaleX(${pct / 100})`;
+  const eta = d.speed && d.total ? fmtEta((d.total - d.received) / d.speed) : '';
+  node.querySelector('.dl-meta').textContent = active
+    ? [d.paused ? 'Paused' : fmtSpeed(d.speed || 0), d.total ? fmtSize(d.received) + ' / ' + fmtSize(d.total) : fmtSize(d.received), eta && !d.paused ? eta + ' left' : ''].filter(Boolean).join(' · ')
+    : d.state === 'completed' ? (d.total ? fmtSize(d.total) : '') + (d.path ? ' · ' + d.path : '') : '';
+  const act = node.querySelector('.dl-actions');
+  const sig = [d.state, d.paused].join('|');
+  if (act.dataset.sig !== sig) {
+    act.dataset.sig = sig;
+    act.replaceChildren();
+    const mk = (label, fn, cls) => { const b = el('button', 'ghost sm' + (cls ? ' ' + cls : ''), label); b.type = 'button'; b.addEventListener('click', fn); act.append(b); };
+    if (active && d.state !== 'interrupted') {
+      mk(d.paused ? 'Resume' : 'Pause', () => api.downloadCtl(d.id, d.paused ? 'resume' : 'pause'));
+      mk('Cancel', () => api.downloadCtl(d.id, 'cancel'));
+    } else if (d.state === 'completed') {
+      mk('Open', () => api.downloadCtl(d.id, 'open', d.path), 'primary');
+      mk('Show in folder', () => api.downloadCtl(d.id, 'show', d.path));
+      mk('Remove', () => { dlMap.delete(key); dlRender(key); dlSave(); });
+    } else {
+      mk('Remove', () => { dlMap.delete(key); dlRender(key); });
+    }
+  }
+  dlEmpty();
+}
+function dlEmpty() {
+  const box = $('#downloadMgrList');
+  if (!box) return;
+  let n = box.querySelector('.dl-empty');
+  if (!dlNodes.size) {
+    if (!n) { n = el('p', 'muted dl-empty', 'No downloads yet. Use the download button in the player to save a video.'); box.append(n); }
+  } else if (n) n.remove();
+}
+api.onDownload((d) => {
+  if (!d || !d.name) return;
+  const key = dlKey(d);
+  const prevLive = dlMap.get('l' + d.id + d.name);
+  if (d.state === 'completed') { dlMap.delete('l' + d.id + d.name); const old = dlNodes.get('l' + d.id + d.name); if (old) { old.remove(); dlNodes.delete('l' + d.id + d.name); } }
+  dlMap.set(key, { ...(prevLive || {}), ...d });
+  dlRender(key);
+  if (d.state === 'started') toast('Download started — see Library › Downloads.', 3000);
+  else if (d.state === 'completed') { toast('Saved: ' + d.name, 5000); dlSave(); }
+  else if (d.state === 'interrupted' || d.state === 'cancelled') { if (d.state === 'cancelled') { dlMap.delete(key); dlRender(key); } else toast('Download failed. Try again from the player.'); }
 });
+if ($('#dlClearBtn')) {
+  $('#dlClearBtn').addEventListener('click', () => {
+    for (const [k, d] of [...dlMap.entries()]) if (d.state === 'completed' || d.state === 'cancelled' || d.state === 'interrupted') { dlMap.delete(k); dlRender(k); }
+    dlSave();
+  });
+}
+for (const k of dlMap.keys()) dlRender(k);
+dlEmpty();
 
 // Skip Intro / Outro integration
 let activeSkipSegments = null;

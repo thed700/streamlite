@@ -4,24 +4,26 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { Engine } = require('./engine');
-const { Remote } = require('./remote');
-const { DiscordRPC } = require('./discord');
-const { testDebrid, checkInstant } = require('./debrid');
-const { checkForUpdates } = require('./updater');
+// Heavy / rarely used modules load on first use: faster start, lower idle memory.
+const lazy = (mod, names) => Object.fromEntries(names.map((n) => [n, (...a) => require(mod)[n](...a)]));
+const { testDebrid, checkInstant } = lazy('./debrid', ['testDebrid', 'checkInstant']);
+const { checkForUpdates } = lazy('./updater', ['checkForUpdates']);
 const providers = require('./providers');
-const { searchOnline, fetchSubtitleVtt } = require('./subtitles');
+const { searchOnline, fetchSubtitleVtt } = lazy('./subtitles', ['searchOnline', 'fetchSubtitleVtt']);
 const { applyElectronNetwork } = require('./network');
-const { getSkipSegments } = require('./skip');
-const { traktTest, traktScrobble, traktSyncWatchlist, anilistTest, anilistUpdateProgress } = require('./trakt');
-const { scanLocalFolders } = require('./localmedia');
-const { loadIptvPlaylist } = require('./iptv');
-const { discoverDlnaRenderers, castToDlna } = require('./dlna');
+const { getSkipSegments } = lazy('./skip', ['getSkipSegments']);
+const { traktTest, traktScrobble, traktSyncWatchlist, anilistTest, anilistUpdateProgress } = lazy('./trakt', ['traktTest', 'traktScrobble', 'traktSyncWatchlist', 'anilistTest', 'anilistUpdateProgress']);
+const { scanLocalFolders } = lazy('./localmedia', ['scanLocalFolders']);
+const { loadIptvPlaylist } = lazy('./iptv', ['loadIptvPlaylist']);
+const { discoverDlnaRenderers, castToDlna } = lazy('./dlna', ['discoverDlnaRenderers', 'castToDlna']);
 
 let win = null;
 let engine = null;
 let remote = null;
 let discord = null;
 let quitting = false;
+const dlItems = new Map();
+let dlSeq = 0;
 let engineReady = Promise.resolve();
 
 function logCrash(kind, err) {
@@ -137,10 +139,37 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault());
 
   win.webContents.session.on('will-download', (_e, item) => {
+    const id = ++dlSeq;
     const name = item.getFilename();
-    send('download', { state: 'started', name });
-    item.on('updated', () => send('download', { state: 'progress', name, received: item.getReceivedBytes(), total: item.getTotalBytes() }));
-    item.once('done', (_ev, state) => send('download', { state, name, path: item.getSavePath() }));
+    dlItems.set(id, item);
+    let lastBytes = 0;
+    let lastTime = Date.now();
+    let lastSend = 0;
+    let speed = 0;
+    const snap = (state) => ({
+      id, state, name, speed,
+      received: item.getReceivedBytes(), total: item.getTotalBytes(),
+      paused: item.isPaused(), path: item.getSavePath()
+    });
+    send('download', snap('started'));
+    item.on('updated', (_ev, st) => {
+      const now = Date.now();
+      if (now - lastTime >= 700) {
+        const inst = ((item.getReceivedBytes() - lastBytes) * 1000) / (now - lastTime);
+        speed = speed ? speed * 0.6 + inst * 0.4 : inst;   // smoothed
+        lastBytes = item.getReceivedBytes();
+        lastTime = now;
+      }
+      if (item.isPaused()) speed = 0;
+      if (now - lastSend < 400 && st !== 'interrupted') return;   // keep the UI light: max ~2.5 updates/s
+      lastSend = now;
+      send('download', snap(st === 'interrupted' ? 'interrupted' : 'progress'));
+    });
+    item.once('done', (_ev, state) => {
+      speed = 0;
+      send('download', snap(state));
+      dlItems.delete(id);
+    });
   });
 
   win.on('closed', () => { win = null; });
@@ -176,6 +205,8 @@ if (!app.requestSingleInstanceLock()) {
       onStatus: (s) => { send('status', s); if (remote) remote.broadcast('status', s); }
     });
     engineReady = engine.init().then(() => {
+      const { DiscordRPC } = require('./discord');
+      const { Remote } = require('./remote');
       discord = new DiscordRPC();
       discord.setEnabled(!!savedSettings.discordRpc);
       remote = new Remote({
@@ -206,6 +237,15 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('player:vlc', wrap((url) => launchExternalPlayer(url)));
     ipcMain.handle('remote:info', wrap(() => remote.info()));
     ipcMain.handle('remote:set', wrap((on) => remote.setEnabled(!!on)));
+    ipcMain.handle('download:ctl', wrapNow(async (id, action, filePath) => {
+      const item = dlItems.get(Number(id));
+      if (action === 'pause' && item) item.pause();
+      else if (action === 'resume' && item && item.canResume()) item.resume();
+      else if (action === 'cancel' && item) item.cancel();
+      else if (action === 'show' && filePath && fs.existsSync(filePath)) shell.showItemInFolder(filePath);
+      else if (action === 'open' && filePath && fs.existsSync(filePath)) await shell.openPath(filePath);
+      return true;
+    }));
     ipcMain.handle('download:start', wrap((url) => {
       const isLocal = typeof url === 'string' && url.startsWith(`http://127.0.0.1:${engine.port}/download/`);
       const isDebrid = typeof url === 'string' && engine.activeExternalUrl && url === engine.activeExternalUrl;

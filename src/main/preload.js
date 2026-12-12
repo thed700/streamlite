@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('api', {
   skipSegments: (opts) => ipcRenderer.invoke('skip:segments', opts),
   openVlc: (url) => ipcRenderer.invoke('player:vlc', url),
   download: (url) => ipcRenderer.invoke('download:start', url),
+  downloadCtl: (id, action, filePath) => ipcRenderer.invoke('download:ctl', id, action, filePath),
   remoteInfo: () => ipcRenderer.invoke('remote:info'),
   remoteSet: (on) => ipcRenderer.invoke('remote:set', on),
   cacheInfo: () => ipcRenderer.invoke('cache:info'),

@@ -126,7 +126,8 @@
           </div>
           <div id="localMediaGrid" class="results"></div>
           <div class="seeall-head" style="margin-top:26px">
-            <h2>Offline Downloads</h2>
+            <h2>Downloads</h2>
+            <button id="dlClearBtn" class="ghost sm" type="button">Clear finished</button>
           </div>
           <div id="downloadMgrList" class="results"></div>
         </section>
@@ -169,8 +170,8 @@
         <!-- Torrent Search & Paste Link View -->
         <section id="tabSearch" class="tab-panel hidden">
           <form id="linkForm" class="linkbar" autocomplete="off">
-            <input id="linkInput" type="text" spellcheck="false" placeholder="Paste magnet:? link, .torrent URL, or 40-char info-hash" aria-label="Stream link">
-            <button class="primary" type="submit">Play Link</button>
+            <input id="linkInput" type="text" spellcheck="false" placeholder="Paste any video link — magnet, .torrent, MP4/MKV, M3U8, YouTube, Vimeo…" aria-label="Stream link">
+            <button class="primary" type="submit">Play</button>
           </form>
 
           <div class="filters">

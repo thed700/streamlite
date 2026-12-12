@@ -153,6 +153,7 @@
       },
       onStats: (cb) => listeners.stats.push(cb),
       onStatus: (cb) => listeners.status.push(cb),
+      downloadCtl: async () => ({ ok: true }),
       onDownload: () => {}
     };
     return;
@@ -229,6 +230,7 @@
     openExternal: async (url) => { window.open(url, '_blank'); return { ok: true }; },
     onStats: (cb) => listeners.stats.push(cb),
     onStatus: (cb) => listeners.status.push(cb),
+    downloadCtl: async () => ({ ok: true }),
     onDownload: () => {}
   };
 })();

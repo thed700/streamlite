@@ -63,7 +63,7 @@ function parseProbe(text) {
   return { video, audio, tenBit, hdr, resolution, duration, audioTracks, subtitleTracks };
 }
 
-function probe(url, timeoutMs = 45000, signal = null) {
+function probe(url, timeoutMs = 45000, signal = null, headers = '') {
   return new Promise((resolve) => {
     if (signal && signal.aborted) return resolve(null);
     let err = '';
@@ -73,6 +73,7 @@ function probe(url, timeoutMs = 45000, signal = null) {
         '-hide_banner', '-nostdin',
         '-probesize', '8M',
         '-analyzeduration', '8M',
+        ...(headers ? ['-headers', headers] : []),
         '-i', url
       ], { windowsHide: true });
     } catch {
@@ -116,14 +117,17 @@ function videoArgs(enc, hdr = false) {
   }
 }
 
-function buildArgs({ input, start, plan, encoder, audioIndex = 0 }) {
+function buildArgs({ input, start, plan, encoder, audioIndex = 0, audioInput = '', headers = '' }) {
   const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
     '-probesize', '10M', '-analyzeduration', '10M',
     '-fflags', '+genpts+discardcorrupt'
   ];
-  if (start > 0) args.push('-ss', String(start));
-  args.push('-i', input, '-map', '0:v:0', '-map', `0:a:${audioIndex}?`, '-sn', '-dn');
+  const ss = start > 0 ? ['-ss', String(start)] : [];
+  const hdr = headers ? ['-headers', headers] : [];
+  args.push(...ss, ...hdr, '-i', input);
+  if (audioInput) args.push(...ss, '-i', audioInput, '-map', '0:v:0', '-map', '1:a:0?', '-sn', '-dn');
+  else args.push('-map', '0:v:0', '-map', `0:a:${audioIndex}?`, '-sn', '-dn');
   args.push(...videoArgs(plan.video === 'copy' ? 'copy' : encoder, !!(plan && (plan.hdr || plan.tenBit))));
   if (plan.audio === 'copy') {
     args.push('-c:a', 'copy');
@@ -142,7 +146,7 @@ function buildArgs({ input, start, plan, encoder, audioIndex = 0 }) {
   return args;
 }
 
-function serveTranscode(res, { input, start, plan, hw, audioIndex = 0 }) {
+function serveTranscode(res, { input, start, plan, hw, audioIndex = 0, audioInput = '', headers = '', extraHeaders = {} }) {
   const encoders = plan.video === 'copy' ? ['copy'] : encoderOrder(hw);
   let index = 0;
   let child = null;
@@ -151,11 +155,12 @@ function serveTranscode(res, { input, start, plan, hw, audioIndex = 0 }) {
 
   res.writeHead(200, {
     'Content-Type': 'video/mp4',
-    'Cache-Control': 'no-store'
+    'Cache-Control': 'no-store',
+    ...extraHeaders
   });
 
   const attempt = () => {
-    child = spawn(FFMPEG, buildArgs({ input, start, plan, encoder: encoders[index], audioIndex }), {
+    child = spawn(FFMPEG, buildArgs({ input, start, plan, encoder: encoders[index], audioIndex, audioInput, headers }), {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     });

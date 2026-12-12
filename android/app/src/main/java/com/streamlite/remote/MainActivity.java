@@ -738,6 +738,7 @@ public class MainActivity extends Activity {
         playerView.setPlayer(exoPlayer);
 
         MediaItem.Builder mb = new MediaItem.Builder().setUri(Uri.parse(streamUrl));
+        if (streamUrl.toLowerCase(Locale.US).contains(".m3u8")) mb.setMimeType(MimeTypes.APPLICATION_M3U8);
         if (subs != null && subs.length() > 0) {
             List<MediaItem.SubtitleConfiguration> subConfigs = new ArrayList<>();
             for (int i = 0; i < subs.length(); i++) {
@@ -1309,6 +1310,30 @@ public class MainActivity extends Activity {
         stopNativeTorrentLocked();
         activeStreamTitle = (title != null && !title.isEmpty()) ? title : "StreamLite";
 
+        // Any web link: direct video file or HLS playlist plays straight in ExoPlayer (no torrent engine needed).
+        if (source.toLowerCase(Locale.US).startsWith("http")) {
+            String kind = sniffUrlKind(source);
+            if ("media".equals(kind) || "hls".equals(kind)) {
+                String nm = source;
+                try { nm = java.net.URLDecoder.decode(Uri.parse(source).getLastPathSegment() == null ? Uri.parse(source).getHost() : Uri.parse(source).getLastPathSegment(), "UTF-8"); } catch (Exception ignored) { }
+                return new JSONObject()
+                        .put("name", (title != null && !title.isEmpty()) ? title : nm)
+                        .put("size", 0)
+                        .put("duration", 0)
+                        .put("directUrl", source)
+                        .put("fileUrl", source)
+                        .put("streamUrl", source)
+                        .put("downloadUrl", source)
+                        .put("isDebrid", true)
+                        .put("modeLabel", "hls".equals(kind) ? "Web stream (HLS)" : "Direct link")
+                        .put("audioTracks", new JSONArray())
+                        .put("subtitles", new JSONArray());
+            }
+            if ("page".equals(kind)) {
+                throw new Exception("That is a web page, not a video file. Page links (YouTube, Vimeo…) work in the PC app or PC Remote mode; here paste a direct video or .m3u8 link.");
+            }
+        }
+
         // Optional Debrid instant HTTPS stream
         if (debrid != null) {
             String prov = debrid.optString("provider", "none");
@@ -1734,6 +1759,34 @@ public class MainActivity extends Activity {
             return bos.toString("UTF-8");
         } finally {
             c.disconnect();
+        }
+    }
+
+    /** "torrent" | "media" | "hls" | "page" — one tiny ranged request tells us what a link really is. */
+    private String sniffUrlKind(String urlStr) {
+        String lower = urlStr.toLowerCase(Locale.US);
+        String path = lower.split("[?#]")[0];
+        if (path.endsWith(".torrent")) return "torrent";
+        if (path.endsWith(".m3u8")) return "hls";
+        boolean mediaExt = path.matches(".*\\.(mp4|m4v|mkv|webm|mov|avi|ts|3gp|mp3|m4a|aac|ogg|opus|flac)$");
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+            c.setConnectTimeout(6000);
+            c.setReadTimeout(8000);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) StreamLite/2.4");
+            c.setRequestProperty("Range", "bytes=0-1023");
+            String ct = String.valueOf(c.getContentType()).toLowerCase(Locale.US);
+            String fin = c.getURL().toString().toLowerCase(Locale.US).split("[?#]")[0];
+            c.disconnect();
+            if (ct.contains("bittorrent") || fin.endsWith(".torrent")) return "torrent";
+            if (ct.contains("mpegurl") || fin.endsWith(".m3u8")) return "hls";
+            if (ct.startsWith("video/") || ct.startsWith("audio/")) return "media";
+            if (ct.contains("octet-stream") && (mediaExt || fin.matches(".*\\.(mp4|m4v|mkv|webm|mov|avi|ts)$"))) return "media";
+            if (ct.contains("text/html") || ct.contains("xhtml")) return "page";
+            return mediaExt ? "media" : "page";
+        } catch (Exception e) {
+            return mediaExt ? "media" : "torrent";   // unreachable check: keep the old behaviour for odd .torrent links
         }
     }
 

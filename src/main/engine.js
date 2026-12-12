@@ -3,10 +3,11 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { pipeline } = require('stream');
+const { pipeline, Readable } = require('stream');
 const { probe, serveTranscode, extractSubtitleVtt } = require('./ffmpeg');
 const { srtToVtt, assToVtt } = require('./subtitles');
 const { resolveDebrid, extractHash } = require('./debrid');
+const { resolveUrl, UA } = require('./urlresolve');
 
 const VIDEO_EXT = new Set([
   '.mp4', '.m4v', '.mkv', '.webm', '.mov', '.avi', '.ts', '.m2ts', '.wmv', '.flv', '.mpg', '.mpeg', '.ogv', '.3gp'
@@ -290,9 +291,75 @@ class Engine {
     };
   }
 
-  async start({ source, hw = 'auto', debrid = null }) {
+  /** Stream any web link: direct video file, HLS playlist, or a page (YouTube, Vimeo…) via yt-dlp. */
+  async startUrl({ url, hw = 'auto', debrid = null }) {
+    const id = ++this.session;
+    await this._teardown();
+    if (id !== this.session) throw new Error('Cancelled');
+    this._status('Checking link…');
+    const media = await resolveUrl(url, {
+      dir: path.join(os.homedir(), '.streamlite-bin'),
+      onStatus: (m) => this._status(m)
+    });
+    if (id !== this.session) throw new Error('Cancelled');
+    if (media.kind === 'torrent') return this.start({ source: media.url, hw, debrid, _torrent: true });
+
+    const hdrObj = media.headers || {};
+    const hdrString = Object.entries(hdrObj).map(([k, v]) => `${k}: ${v}\r\n`).join('');
+    const hls = media.kind === 'hls';
+    const ext = hls ? '.m3u8' : (media.ext || '.mp4');
+    const fileUrl = hls ? media.url : `http://127.0.0.1:${this.port}/ext/${id}`;
+    this.active = {
+      id, torrent: null,
+      file: { name: media.title || 'Video', length: media.length || 0 },
+      ext, hw, plan: null, fileUrl,
+      headers: hls ? hdrString : '',
+      audioInput: media.audioUrl ? `http://127.0.0.1:${this.port}/extaudio/${id}` : '',
+      remote: hls ? null : { url: media.url, audioUrl: media.audioUrl || '', headers: hdrObj },
+      subFiles: [], embeddedSubs: [], cacheSubDir: null
+    };
+
+    this._status('Reading video & audio tracks...');
+    const ctl = new AbortController();
+    this.probeCtrl = ctl;
+    const info = await probe(fileUrl, 30000, ctl.signal, this.active.headers);
+    if (this.probeCtrl === ctl) this.probeCtrl = null;
+    if (id !== this.session) throw new Error('Cancelled');
+    if (info && !info.video && !media.audioUrl) throw new Error('This link has no video track.');
+
+    const split = !!media.audioUrl;
+    const direct = !hls && !split && canPlayDirect(ext, info);
+    const plan = buildPlan(info);
+    if (split) plan.audio = 'aac';        // audio comes from a second stream: always normalise
+    Object.assign(this.active, { plan, embeddedSubs: info ? info.subtitleTracks : [] });
+    const embSubs = this.active.embeddedSubs.map((s) => ({
+      id: s.id, lang: s.lang, label: s.label, source: 'embedded',
+      url: `http://127.0.0.1:${this.port}/subtitle/${id}/${s.id}`
+    }));
+    const dlName = (media.title || 'video').replace(/[\\/:*?"<>|\r\n]/g, '_') + (split || hls ? '.mp4' : ext);
+    this.active.file.dlName = dlName;
+    return {
+      name: media.title || 'Video',
+      size: media.length || 0,
+      duration: (info && info.duration) || media.duration || 0,
+      resolution: info ? info.resolution : '',
+      videoCodec: info && info.video ? info.video.toUpperCase() : 'WEB',
+      directUrl: direct ? fileUrl : null,
+      fileUrl,
+      streamUrl: `http://127.0.0.1:${this.port}/stream/${id}`,
+      downloadUrl: `http://127.0.0.1:${this.port}/download/${id}`,
+      modeLabel: direct ? 'Direct play, no re-encoding' : hls ? 'Web stream (HLS)' : planLabel(plan, hw),
+      audioTracks: info ? info.audioTracks : [],
+      subtitles: embSubs
+    };
+  }
+
+  async start({ source, hw = 'auto', debrid = null, _torrent = false }) {
     if (typeof source !== 'string' || !/^(magnet:|https?:\/\/)/i.test(source)) {
-      throw new Error('Unsupported torrent source.');
+      throw new Error('Unsupported link.');
+    }
+    if (!_torrent && /^https?:\/\//i.test(source) && !/\.torrent(\?|#|$)/i.test(source)) {
+      return this.startUrl({ url: source, hw, debrid });
     }
     const id = ++this.session;
     await this._teardown();
@@ -523,13 +590,31 @@ class Engine {
       return this._serveSubtitle(res, subM[2]);
     }
 
-    const m = /^\/(file|stream|download|local)\/(\d+)$/.exec(url.pathname);
+    const m = /^\/(file|stream|download|local|ext|extaudio)\/(\d+)$/.exec(url.pathname);
     if (!m || !this.active || String(this.active.id) !== m[2]) {
       res.writeHead(404);
       return res.end();
     }
+    if (m[1] === 'ext' || m[1] === 'extaudio') return this._serveRemote(req, res, false, m[1] === 'extaudio');
     if (m[1] === 'file' || m[1] === 'local') return this._serveFile(req, res, false);
-    if (m[1] === 'download') return this._serveFile(req, res, true);
+    if (m[1] === 'download') {
+      const a = this.active;
+      if (a.remote && a.audioInput) {
+        // video + audio live in two streams: mux them while downloading
+        return serveTranscode(res, {
+          input: a.fileUrl, audioInput: a.audioInput, start: 0, plan: a.plan, hw: a.hw,
+          extraHeaders: { 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(a.file.dlName || 'video.mp4')}` }
+        });
+      }
+      if (a.remote) return this._serveRemote(req, res, true, false);
+      if (!a.file.length && !a.file.localPath && !a.torrent) {
+        return serveTranscode(res, {
+          input: a.fileUrl, headers: a.headers, start: 0, plan: a.plan, hw: a.hw,
+          extraHeaders: { 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(a.file.dlName || 'video.mp4')}` }
+        });
+      }
+      return this._serveFile(req, res, true);
+    }
 
     const start = Math.max(0, parseFloat(url.searchParams.get('start')) || 0);
     const audioIndex = Math.max(0, parseInt(url.searchParams.get('a'), 10) || 0);
@@ -538,8 +623,47 @@ class Engine {
       start,
       plan: this.active.plan,
       hw: this.active.hw,
-      audioIndex
+      audioIndex,
+      headers: this.active.headers || '',
+      audioInput: this.active.audioInput || ''
     });
+  }
+
+  /** Proxy for web media: adds the headers/referer a site wants and forwards Range requests. */
+  async _serveRemote(req, res, download, audio) {
+    const r = this.active && this.active.remote;
+    const target = r ? (audio ? r.audioUrl : r.url) : '';
+    if (!target) { res.writeHead(404); return res.end(); }
+    const headers = { 'User-Agent': UA, ...r.headers };
+    if (req.headers.range) headers.Range = req.headers.range;
+    const ac = new AbortController();
+    res.on('close', () => ac.abort());
+    let up;
+    try {
+      up = await fetch(target, { headers, redirect: 'follow', signal: ac.signal });
+    } catch {
+      if (!res.headersSent) res.writeHead(502);
+      return res.end();
+    }
+    const upType = up.headers.get('content-type') || '';
+    const out = {
+      'Content-Type': download ? 'application/octet-stream' : (/octet-stream|text\/plain/i.test(upType) || !upType ? (MIME[this.active.ext] || 'video/mp4') : upType),
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store'
+    };
+    const cl = up.headers.get('content-length');
+    const cr = up.headers.get('content-range');
+    if (cl) out['Content-Length'] = cl;
+    if (cr) out['Content-Range'] = cr;
+    if (download) {
+      const safe = (this.active.file.dlName || this.active.file.name || 'video').replace(/[\\/:*?"<>|\r\n]/g, '_');
+      out['Content-Disposition'] = `attachment; filename="${safe.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(safe)}`;
+    }
+    res.writeHead(up.status === 200 || up.status === 206 || up.status === 416 ? up.status : 502, out);
+    if (req.method === 'HEAD' || !up.body) { try { await up.body?.cancel(); } catch { /* ignore */ } return res.end(); }
+    const stream = Readable.fromWeb(up.body);
+    pipeline(stream, res, () => {});
+    res.on('close', () => stream.destroy());
   }
 
   async _serveSubtitle(res, subId) {
